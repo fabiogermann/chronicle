@@ -47,6 +47,7 @@ class PlexConfig
         private val plexPrefsRepo: PlexPrefsRepo,
         private val scopedPlexServiceFactoryProvider: Provider<ScopedPlexServiceFactory>,
         private val networkMonitor: NetworkMonitor,
+        private val plexDirectDns: PlexDirectDns = PlexDirectDns(),
     ) {
         companion object {
             /**
@@ -89,7 +90,9 @@ class PlexConfig
          * which uses PlexConfig's interceptor.
          */
         private val thumbnailCheckClient: OkHttpClient by lazy {
-            OkHttpClient.Builder()
+            OkHttpClient
+                .Builder()
+                .dns(plexDirectDns)
                 .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
                 .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
                 .build()
@@ -215,11 +218,12 @@ class PlexConfig
          * @param url The full URL to check
          * @return true if the URL returns 404, false otherwise
          */
-        private suspend fun checkIf404(url: String): Boolean {
-            return withContext(Dispatchers.IO) {
+        private suspend fun checkIf404(url: String): Boolean =
+            withContext(Dispatchers.IO) {
                 try {
                     val request =
-                        okhttp3.Request.Builder()
+                        okhttp3.Request
+                            .Builder()
                             .url(url)
                             .head() // HEAD request is lightweight (no body)
                             .build()
@@ -237,7 +241,6 @@ class PlexConfig
                     false // Don't cache on network errors, only genuine 404s
                 }
             }
-        }
 
         /**
          * Clears the failed thumbnail URL cache.
@@ -272,7 +275,8 @@ class PlexConfig
             val imageSize = appContext.resources.getDimension(R.dimen.audiobook_image_width).toInt()
             val plexThumbPart = "photo/:/transcode?width=$imageSize&height=$imageSize&url=$part"
             val uri = Uri.parse(toServerString(plexThumbPart))
-            return uri.buildUpon()
+            return uri
+                .buildUpon()
                 .appendQueryParameter(
                     "X-Plex-Token",
                     plexPrefsRepo.server?.accessToken ?: plexPrefsRepo.accountAuthToken,
@@ -312,7 +316,8 @@ class PlexConfig
                 }
 
             val uri = Uri.parse(fullUrl)
-            return uri.buildUpon()
+            return uri
+                .buildUpon()
                 .appendQueryParameter(
                     "X-Plex-Token",
                     connection.authToken ?: plexPrefsRepo.accountAuthToken,
@@ -463,9 +468,14 @@ class PlexConfig
         }
 
         sealed class ConnectionResult {
-            data class Success(val url: String) : ConnectionResult()
+            data class Success(
+                val url: String,
+            ) : ConnectionResult()
 
-            data class Failure(val reason: String, val originalException: Throwable? = null) : ConnectionResult()
+            data class Failure(
+                val reason: String,
+                val originalException: Throwable? = null,
+            ) : ConnectionResult()
         }
 
         /**
@@ -507,8 +517,8 @@ class PlexConfig
          * Determines if an error is retryable based on its type.
          * Network-related errors are retryable, while other errors are not.
          */
-        private fun isRetryableConnectionError(error: Throwable): Boolean {
-            return when (error) {
+        private fun isRetryableConnectionError(error: Throwable): Boolean =
+            when (error) {
                 is SocketTimeoutException,
                 is UnknownHostException,
                 is ConnectException,
@@ -516,7 +526,6 @@ class PlexConfig
                 -> true
                 else -> false
             }
-        }
 
         /**
          * Internal connection logic extracted from existing connectToServer.

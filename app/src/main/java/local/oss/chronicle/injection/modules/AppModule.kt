@@ -38,10 +38,13 @@ import javax.inject.Named
 import javax.inject.Singleton
 
 @Module
-class AppModule(private val app: Application) {
+class AppModule(
+    private val app: Application,
+) {
     companion object {
         const val OKHTTP_CLIENT_MEDIA = "Media"
         const val OKHTTP_CLIENT_LOGIN = "Login"
+        const val OKHTTP_CLIENT_STREAMING = "Streaming"
     }
 
     @Provides
@@ -118,10 +121,11 @@ class AppModule(private val app: Application) {
     @Provides
     @Singleton
     fun provideExternalDeviceDirs(): List<File> =
-        ContextCompat.getExternalFilesDirs(
-            app.applicationContext,
-            null,
-        ).toList()
+        ContextCompat
+            .getExternalFilesDirs(
+                app.applicationContext,
+                null,
+            ).toList()
 
     @Provides
     @Singleton
@@ -135,14 +139,16 @@ class AppModule(private val app: Application) {
     @Singleton
     fun fetchConfig(
         appContext: Context,
-        @Named(OKHTTP_CLIENT_MEDIA) okHttpClient: OkHttpClient,
+        @Named(OKHTTP_CLIENT_STREAMING) okHttpClient: OkHttpClient,
     ): FetchConfiguration =
-        FetchConfiguration.Builder(appContext)
+        FetchConfiguration
+            .Builder(appContext)
             .setDownloadConcurrentLimit(3)
             .createDownloadFileOnEnqueue(false)
             .enableAutoStart(false)
             .setAutoRetryMaxAttempts(1)
             // TODO: this was broken when I set up Fetch, maybe figure it out at some point?
+            // Keeping Fetch's default downloader here to avoid fetch2okhttp / OkHttp 5 compatibility issues.
 //            .setHttpDownloader(OkHttpDownloader(okHttpClient))
             .enableLogging(true)
             .build()
@@ -169,8 +175,11 @@ class AppModule(private val app: Application) {
     fun mediaOkHttpClient(
         plexConfig: PlexConfig,
         loggingInterceptor: HttpLoggingInterceptor,
+        plexDirectDns: PlexDirectDns,
     ): OkHttpClient =
-        OkHttpClient.Builder()
+        OkHttpClient
+            .Builder()
+            .dns(plexDirectDns)
             .connectTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
@@ -181,12 +190,25 @@ class AppModule(private val app: Application) {
 
     @Provides
     @Singleton
+    @Named(OKHTTP_CLIENT_STREAMING)
+    fun streamingOkHttpClient(plexDirectDns: PlexDirectDns): OkHttpClient =
+        OkHttpClient
+            .Builder()
+            .dns(plexDirectDns)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+
+    @Provides
+    @Singleton
     @Named(OKHTTP_CLIENT_LOGIN)
     fun loginOkHttpClient(
         plexConfig: PlexConfig,
         loggingInterceptor: HttpLoggingInterceptor,
     ): OkHttpClient =
-        OkHttpClient.Builder()
+        OkHttpClient
+            .Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
@@ -201,7 +223,8 @@ class AppModule(private val app: Application) {
         @Named(OKHTTP_CLIENT_MEDIA) okHttpClient: OkHttpClient,
         moshi: Moshi,
     ): Retrofit =
-        Retrofit.Builder()
+        Retrofit
+            .Builder()
             .addConverterFactory(MoshiConverterFactory.create(moshi))
             .client(okHttpClient)
             .baseUrl(PLACEHOLDER_URL) // this will be replaced by PlexInterceptor as needed
@@ -214,7 +237,8 @@ class AppModule(private val app: Application) {
         @Named(OKHTTP_CLIENT_LOGIN) okHttpClient: OkHttpClient,
         moshi: Moshi,
     ): Retrofit =
-        Retrofit.Builder()
+        Retrofit
+            .Builder()
             .addConverterFactory(MoshiConverterFactory.create(moshi))
             .client(okHttpClient)
             .baseUrl(PLACEHOLDER_URL) // this will be replaced by PlexInterceptor as needed
@@ -223,7 +247,8 @@ class AppModule(private val app: Application) {
     @Provides
     @Singleton
     fun moshi(): Moshi =
-        Moshi.Builder()
+        Moshi
+            .Builder()
             // Use Kotlin reflection adapter for Moshi since codegen is disabled
             .add(KotlinJsonAdapterFactory())
             .build()
@@ -253,8 +278,7 @@ class AppModule(private val app: Application) {
 
     @Provides
     @Singleton
-    fun provideCurrentlyPlaying(playbackStateController: PlaybackStateController): CurrentlyPlaying =
-        CurrentlyPlayingSingleton(playbackStateController)
+    fun provideCurrentlyPlaying(playbackStateController: PlaybackStateController): CurrentlyPlaying = CurrentlyPlayingSingleton(playbackStateController)
 
     @Provides
     @Singleton
@@ -286,9 +310,7 @@ class AppModule(private val app: Application) {
                     callerContext: Any?,
                 ): CacheKey = UrlQueryCacheKey(request.sourceUri)
 
-                protected override fun getCacheKeySourceUri(sourceUri: Uri): Uri {
-                    return sourceUri.query?.toUri() ?: "".toUri()
-                }
+                protected override fun getCacheKeySourceUri(sourceUri: Uri): Uri = sourceUri.query?.toUri() ?: "".toUri()
             },
         )
 //        .setRequestListeners(

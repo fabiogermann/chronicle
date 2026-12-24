@@ -1,8 +1,9 @@
 package local.oss.chronicle.data.sources.plex
 
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import local.oss.chronicle.data.sources.plex.model.Connection
 import timber.log.Timber
@@ -39,6 +40,12 @@ open class ConnectionProber
         companion object {
             /** Wall-clock cap for the whole probe (all tiers combined). */
             const val PROBE_TIMEOUT_MS: Long = 10_000L
+
+            /** Per-tier timeout for LAN probing; LAN fails fast when unreachable. */
+            const val TIER_TIMEOUT_LAN_MS: Long = 3_000L
+
+            /** Per-tier timeout for direct WAN and relay probing. */
+            const val TIER_TIMEOUT_WAN_MS: Long = 4_000L
         }
 
         /**
@@ -77,7 +84,12 @@ open class ConnectionProber
                             Connection.PRIORITY_DIRECT_WAN -> "direct WAN"
                             else -> "relay"
                         }
-                    val winner = raceTier(tierConnections, plexMediaService, tierName)
+                    val tierTimeoutMs =
+                        if (tier == Connection.PRIORITY_LAN) TIER_TIMEOUT_LAN_MS else TIER_TIMEOUT_WAN_MS
+                    val winner =
+                        withTimeoutOrNull(tierTimeoutMs) {
+                            raceTier(tierConnections, plexMediaService, tierName)
+                        }
                     if (winner != null) {
                         if (tier == Connection.PRIORITY_RELAY) {
                             Timber.w(
@@ -88,7 +100,7 @@ open class ConnectionProber
                         Timber.i("ConnectionProber: selected $winner (tier=$tierName)")
                         return@withTimeoutOrNull winner
                     }
-                    Timber.d("ConnectionProber: tier $tierName exhausted; trying next tier")
+                    Timber.d("ConnectionProber: tier $tierName exhausted or timed out after ${tierTimeoutMs}ms; trying next tier")
                 }
                 Timber.w("ConnectionProber: all ${connections.size} candidates across all tiers failed")
                 null
@@ -106,31 +118,41 @@ open class ConnectionProber
         ): String? =
             coroutineScope {
                 Timber.d("ConnectionProber: probing $tierName tier (${tierConnections.size} candidate(s))")
-                val deferred =
+                val results = Channel<String?>(tierConnections.size)
+                val jobs =
                     tierConnections.map { conn ->
-                        async {
-                            try {
-                                val response = plexMediaService.checkServer(conn.uri)
-                                if (response.isSuccessful) {
-                                    Timber.d("ConnectionProber: ${conn.uri} OK")
-                                    conn.uri
-                                } else {
-                                    Timber.d(
-                                        "ConnectionProber: ${conn.uri} failed (${response.code()} ${response.message()})",
-                                    )
+                        launch {
+                            val outcome =
+                                try {
+                                    val response = plexMediaService.checkServer(conn.uri)
+                                    if (response.isSuccessful) {
+                                        Timber.d("ConnectionProber: ${conn.uri} OK")
+                                        conn.uri
+                                    } else {
+                                        Timber.d(
+                                            "ConnectionProber: ${conn.uri} failed (${response.code()} ${response.message()})",
+                                        )
+                                        null
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (t: Throwable) {
+                                    Timber.d("ConnectionProber: ${conn.uri} threw ${t.javaClass.simpleName}: ${t.message}")
                                     null
                                 }
-                            } catch (t: Throwable) {
-                                Timber.d("ConnectionProber: ${conn.uri} threw ${t.javaClass.simpleName}: ${t.message}")
-                                null
-                            }
+                            results.trySend(outcome)
                         }
                     }
 
-                // Wait for the whole tier to complete then return the first success in declared
-                // order. Declared order matches the input list order, which preserves caller
-                // intent for any future intra-tier tie-breaking.
-                val results = deferred.awaitAll()
-                results.firstOrNull { it != null }
+                var winner: String? = null
+                repeat(tierConnections.size) {
+                    val result = results.receive()
+                    if (result != null) {
+                        winner = result
+                        jobs.forEach { it.cancel() }
+                        return@coroutineScope winner
+                    }
+                }
+                winner
             }
     }
