@@ -10,7 +10,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
-import local.oss.chronicle.data.sources.plex.model.PlexMediaContainer
+import local.oss.chronicle.data.sources.plex.model.PlexMediaContainerWrapper
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.*
@@ -72,7 +72,7 @@ class PlexConfigConnectionTest {
     fun `connectToServerWithRetry succeeds on first attempt`() =
         runTest {
             // Arrange
-            val successResponse = Response.success(mockk<PlexMediaContainer>())
+            val successResponse = Response.success(mockk<PlexMediaContainerWrapper>())
             coEvery { plexMediaService.checkServer(any()) } returns successResponse
 
             // Act
@@ -92,7 +92,7 @@ class PlexConfigConnectionTest {
     fun `connectToServerWithRetry succeeds after retry`() =
         runTest {
             // Arrange
-            val successResponse = Response.success(mockk<PlexMediaContainer>())
+            val successResponse = Response.success(mockk<PlexMediaContainerWrapper>())
             coEvery { plexMediaService.checkServer(any()) } throws
                 SocketTimeoutException("Timeout") andThen successResponse
 
@@ -151,7 +151,7 @@ class PlexConfigConnectionTest {
     fun `connectToServerWithRetry retries on SocketTimeoutException`() =
         runTest {
             // Arrange
-            val successResponse = Response.success(mockk<PlexMediaContainer>())
+            val successResponse = Response.success(mockk<PlexMediaContainerWrapper>())
             coEvery { plexMediaService.checkServer(any()) } throws
                 SocketTimeoutException("Timeout") andThen successResponse
 
@@ -167,7 +167,7 @@ class PlexConfigConnectionTest {
     fun `connectToServerWithRetry retries on UnknownHostException`() =
         runTest {
             // Arrange
-            val successResponse = Response.success(mockk<PlexMediaContainer>())
+            val successResponse = Response.success(mockk<PlexMediaContainerWrapper>())
             coEvery { plexMediaService.checkServer(any()) } throws
                 UnknownHostException("Unknown host") andThen successResponse
 
@@ -183,7 +183,7 @@ class PlexConfigConnectionTest {
     fun `connectToServerWithRetry retries on ConnectException`() =
         runTest {
             // Arrange
-            val successResponse = Response.success(mockk<PlexMediaContainer>())
+            val successResponse = Response.success(mockk<PlexMediaContainerWrapper>())
             coEvery { plexMediaService.checkServer(any()) } throws
                 ConnectException("Connection refused") andThen successResponse
 
@@ -199,7 +199,7 @@ class PlexConfigConnectionTest {
     fun `connectToServerWithRetry retries on IOException`() =
         runTest {
             // Arrange
-            val successResponse = Response.success(mockk<PlexMediaContainer>())
+            val successResponse = Response.success(mockk<PlexMediaContainerWrapper>())
             coEvery { plexMediaService.checkServer(any()) } throws
                 IOException("I/O error") andThen successResponse
 
@@ -219,7 +219,7 @@ class PlexConfigConnectionTest {
     fun `connectToServerWithRetry handles HTTP error responses`() =
         runTest {
             // Arrange
-            val errorResponse = Response.error<PlexMediaContainer>(500, "Server error".toResponseBody())
+            val errorResponse = Response.error<PlexMediaContainerWrapper>(500, "Server error".toResponseBody())
             coEvery { plexMediaService.checkServer(any()) } returns errorResponse
 
             // Act
@@ -250,7 +250,7 @@ class PlexConfigConnectionTest {
                 ),
             )
 
-            val successResponse = Response.success(mockk<PlexMediaContainer>())
+            val successResponse = Response.success(mockk<PlexMediaContainerWrapper>())
             coEvery { plexMediaService.checkServer("http://local.server:32400") } throws
                 SocketTimeoutException("Timeout")
             coEvery { plexMediaService.checkServer("http://remote.server:32400") } returns successResponse
@@ -270,7 +270,7 @@ class PlexConfigConnectionTest {
     fun `connectToServerWithRetryAndState updates connection state on success`() =
         runTest {
             // Arrange
-            val successResponse = Response.success(mockk<PlexMediaContainer>())
+            val successResponse = Response.success(mockk<PlexMediaContainerWrapper>())
             coEvery { plexMediaService.checkServer(any()) } returns successResponse
 
             // Act
@@ -334,7 +334,7 @@ class PlexConfigConnectionTest {
     fun `deprecated connectToServer still works for backward compatibility`() =
         runTest {
             // Arrange
-            val successResponse = Response.success(mockk<PlexMediaContainer>())
+            val successResponse = Response.success(mockk<PlexMediaContainerWrapper>())
             coEvery { plexMediaService.checkServer(any()) } returns successResponse
 
             // Act
@@ -365,7 +365,7 @@ class PlexConfigConnectionTest {
                     ),
                 ),
             )
-            val successResponse = Response.success(mockk<PlexMediaContainer>())
+            val successResponse = Response.success(mockk<PlexMediaContainerWrapper>())
             coEvery { plexMediaService.checkServer(testUrl) } returns successResponse
 
             // Act
@@ -434,7 +434,7 @@ class PlexConfigConnectionTest {
         runTest {
             // Given: LAN unreachable, WAN reachable, relay reachable
             setLanWanRelayConnections()
-            val ok = Response.success(mockk<PlexMediaContainer>())
+            val ok = Response.success(mockk<PlexMediaContainerWrapper>())
             coEvery { plexMediaService.checkServer(lanUri) } throws SocketTimeoutException("LAN down")
             coEvery { plexMediaService.checkServer(wanUri) } returns ok
             coEvery { plexMediaService.checkServer(relayUri) } returns ok
@@ -452,7 +452,7 @@ class PlexConfigConnectionTest {
         runTest {
             // Given: only relay is reachable
             setLanWanRelayConnections()
-            val ok = Response.success(mockk<PlexMediaContainer>())
+            val ok = Response.success(mockk<PlexMediaContainerWrapper>())
             coEvery { plexMediaService.checkServer(lanUri) } throws SocketTimeoutException("LAN down")
             coEvery { plexMediaService.checkServer(wanUri) } throws SocketTimeoutException("WAN down")
             coEvery { plexMediaService.checkServer(relayUri) } returns ok
@@ -470,7 +470,7 @@ class PlexConfigConnectionTest {
         runTest {
             // Given: every tier reachable
             setLanWanRelayConnections()
-            val ok = Response.success(mockk<PlexMediaContainer>())
+            val ok = Response.success(mockk<PlexMediaContainerWrapper>())
             coEvery { plexMediaService.checkServer(any()) } returns ok
 
             // When
@@ -486,7 +486,7 @@ class PlexConfigConnectionTest {
         runTest {
             // Given: LAN unreachable, WAN reachable, relay also "reachable" (would succeed if probed)
             setLanWanRelayConnections()
-            val ok = Response.success(mockk<PlexMediaContainer>())
+            val ok = Response.success(mockk<PlexMediaContainerWrapper>())
             coEvery { plexMediaService.checkServer(lanUri) } throws SocketTimeoutException("LAN down")
             coEvery { plexMediaService.checkServer(wanUri) } returns ok
             coEvery { plexMediaService.checkServer(relayUri) } returns ok

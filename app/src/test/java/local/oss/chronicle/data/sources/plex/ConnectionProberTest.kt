@@ -3,12 +3,12 @@ package local.oss.chronicle.data.sources.plex
 import com.google.common.truth.Truth.assertThat
 import io.mockk.coEvery
 import io.mockk.coVerify
-import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import local.oss.chronicle.data.sources.plex.model.Connection
-import local.oss.chronicle.data.sources.plex.model.PlexMediaContainer
+import local.oss.chronicle.data.sources.plex.model.PlexMediaContainerWrapper
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Before
@@ -40,10 +40,10 @@ class ConnectionProberTest {
     private val wan = Connection(uri = wanUri, local = false, relay = false)
     private val relay = Connection(uri = relayUri, local = false, relay = true)
 
-    private val ok: Response<PlexMediaContainer> get() = Response.success(mockk<PlexMediaContainer>(relaxed = true))
+    private val ok: Response<PlexMediaContainerWrapper>
+        get() = Response.success(mockk<PlexMediaContainerWrapper>(relaxed = true))
 
-    private fun httpError(code: Int) =
-        Response.error<PlexMediaContainer>(code, "err".toResponseBody("text/plain".toMediaType()))
+    private fun httpError(code: Int) = Response.error<PlexMediaContainerWrapper>(code, "err".toResponseBody("text/plain".toMediaType()))
 
     @Before
     fun setup() {
@@ -155,5 +155,38 @@ class ConnectionProberTest {
             assertThat(winner).isEqualTo(wanUri)
             // Sanity: legacy WAN defaulted relay=false, so it ranked as direct WAN.
             assertThat(legacyWan.priority).isEqualTo(Connection.PRIORITY_DIRECT_WAN)
+        }
+
+    @Test
+    fun `hanging LAN probe times out after tier timeout and falls through to direct WAN`() =
+        runTest {
+            coEvery { plexMediaService.checkServer(lanUri) } coAnswers {
+                delay(15_000L)
+                ok
+            }
+            coEvery { plexMediaService.checkServer(wanUri) } returns ok
+
+            val winner = prober.probe(listOf(lan, wan, relay), authToken)
+
+            assertThat(winner).isEqualTo(wanUri)
+            coVerify(exactly = 0) { plexMediaService.checkServer(relayUri) }
+        }
+
+    @Test
+    fun `fast LAN candidate wins immediately when sibling LAN candidate hangs`() =
+        runTest {
+            val slowLanUri = "http://192.168.1.200:32400"
+            val slowLan = Connection(uri = slowLanUri, local = true, relay = false)
+            coEvery { plexMediaService.checkServer(slowLanUri) } coAnswers {
+                delay(15_000L)
+                ok
+            }
+            coEvery { plexMediaService.checkServer(lanUri) } returns ok
+
+            val winner = prober.probe(listOf(slowLan, lan, wan), authToken)
+
+            assertThat(winner).isEqualTo(lanUri)
+            assertThat(testScheduler.currentTime).isLessThan(ConnectionProber.TIER_TIMEOUT_LAN_MS)
+            coVerify(exactly = 0) { plexMediaService.checkServer(wanUri) }
         }
 }

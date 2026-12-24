@@ -175,14 +175,18 @@ class DebugInfoViewModel(
         }
     }
 
-    private suspend fun testConnection(uri: String): ConnectionStatus {
-        return try {
+    private suspend fun testConnection(uri: String): ConnectionStatus =
+        try {
             Timber.d("Testing connection to: $uri")
             val response = plexMediaService.checkServer(uri)
             if (response.isSuccessful) {
                 Timber.d("Connection test successful: $uri")
                 // Best-effort: the /identity payload carries the Plex server version.
-                response.body()?.version?.let { serverVersion = it }
+                response
+                    .body()
+                    ?.plexMediaContainer
+                    ?.version
+                    ?.let { serverVersion = it }
                 ConnectionStatus.SUCCESSFUL
             } else {
                 // Check if this is a WAF/ban/block response by inspecting the body
@@ -206,7 +210,6 @@ class DebugInfoViewModel(
             Timber.e("Connection test exception: $uri - ${e.message}")
             ConnectionStatus.FAILED
         }
-    }
 }
 
 /**

@@ -1,11 +1,13 @@
 package local.oss.chronicle.data.sources.plex
 
 import android.content.Context
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import local.oss.chronicle.data.model.ServerModel
 import local.oss.chronicle.data.sources.plex.model.PlexUser
+import okhttp3.OkHttpClient
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -159,5 +161,17 @@ class PlexHttpDataSourceFactoryTest {
 
         // Should fall back to account token
         verify { mockPlexPrefs.accountAuthToken }
+    }
+
+    @Test
+    fun `createDataSource returns OkHttpDataSource backed by injected Call Factory with PlexDirectDns`() {
+        val customDns = PlexDirectDns()
+        val okHttpClient = OkHttpClient.Builder().dns(customDns).build()
+        val okHttpFactory = PlexHttpDataSourceFactory(mockContext, mockPlexPrefs, okHttpClient)
+
+        val dataSource = okHttpFactory.createDataSource()
+
+        assertTrue(dataSource is OkHttpDataSource)
+        assertSame(customDns, okHttpClient.dns)
     }
 }
