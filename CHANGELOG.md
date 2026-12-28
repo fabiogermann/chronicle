@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.62.10] - 2026-12-28
+
+- chore: bump version to 0.62.10-SNAPSHOT and update CHANGELOG.md (747e68e)
+- feat(library): long-press a book to mark it played/unplayed (1aa9fa0)
+- chore: bump version to 0.62.10 (73) and update CHANGELOG.md (3503420)
+- deps: renovate run 2026-12-27 (0aa23ca)
+
 ## [0.62.10] - 2026-11-09
 
 - feat(library): long-press a book to mark it played/unplayed (1aa9fa0)
