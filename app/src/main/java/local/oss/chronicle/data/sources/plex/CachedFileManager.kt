@@ -11,6 +11,7 @@ import androidx.lifecycle.MutableLiveData
 import androidx.work.*
 import com.tonyodev.fetch2.*
 import com.tonyodev.fetch2core.DownloadBlock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import local.oss.chronicle.BuildConfig
@@ -254,18 +255,14 @@ class CachedFileManager
          */
         override suspend fun deleteCachedBook(bookId: String) {
             Timber.i("Deleting downloaded book: $bookId")
+            activeDownloads.remove(bookId)
             // Extract numeric ID for Fetch group
             val numericBookId = bookId.removePrefix("plex:").toIntOrNull()
             if (numericBookId != null) {
                 fetch.deleteGroup(numericBookId)
             }
-            scopeManager.launchSafe(
-                tag = "delete-cache-$bookId",
-                onError = { error ->
-                    Timber.e("Failed to delete cached book $bookId: ${error.message}")
-                },
-            ) {
-                withContext(Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
+                try {
                     val tracks = trackRepository.getTracksForAudiobookAsync(bookId)
                     tracks.forEach {
                         val trackFile = File(prefsRepo.cachedMediaDir, it.getCachedFileName())
@@ -274,6 +271,10 @@ class CachedFileManager
                         trackRepository.updateCachedStatus(it.id, false)
                     }
                     bookRepository.updateCachedStatus(bookId, false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (error: Throwable) {
+                    Timber.e("Failed to delete cached book $bookId: ${error.message}")
                 }
             }
         }
@@ -283,21 +284,29 @@ class CachedFileManager
             object : SimpleSet<String> {
                 private val internalSet = mutableSetOf<String>()
                 override val size: Int
-                    get() = internalSet.size
+                    get() = synchronized(internalSet) { internalSet.size }
 
                 override fun add(elem: String): Boolean {
-                    _activeBookDownloads.postValue(internalSet)
-                    return internalSet.add(elem)
+                    val (added, snapshot) =
+                        synchronized(internalSet) {
+                            internalSet.add(elem) to internalSet.toSet()
+                        }
+                    _activeBookDownloads.postValue(snapshot)
+                    return added
                 }
 
                 override fun remove(elem: String): Boolean {
-                    _activeBookDownloads.postValue(internalSet)
-                    return internalSet.remove(elem)
+                    val (removed, snapshot) =
+                        synchronized(internalSet) {
+                            internalSet.remove(elem) to internalSet.toSet()
+                        }
+                    _activeBookDownloads.postValue(snapshot)
+                    return removed
                 }
 
-                override fun toString() = internalSet.toString()
+                override fun toString() = synchronized(internalSet) { internalSet.toString() }
 
-                override operator fun contains(elem: String) = internalSet.contains(elem)
+                override operator fun contains(elem: String) = synchronized(internalSet) { internalSet.contains(elem) }
             }
 
         private val _activeBookDownloads = MutableLiveData<Set<String>>()
@@ -353,7 +362,8 @@ class CachedFileManager
                         Timber.i(downloads.joinToString { it.status.toString() })
                         activeDownloads.remove(bookId)
                         val downloadSuccess =
-                            downloads.all { it.error == Error.NONE } && downloads.isNotEmpty()
+                            downloads.isNotEmpty() &&
+                                downloads.all { it.status == Status.COMPLETED && it.error == Error.NONE }
                         if (downloadSuccess) {
                             scopeManager.launchSafe(
                                 tag = "update-cache-status-$bookId",
