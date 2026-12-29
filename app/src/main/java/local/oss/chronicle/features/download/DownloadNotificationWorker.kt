@@ -16,6 +16,7 @@ import androidx.work.*
 import androidx.work.NetworkType
 import com.tonyodev.fetch2.*
 import kotlinx.coroutines.*
+import kotlin.coroutines.resume
 import local.oss.chronicle.R
 import local.oss.chronicle.application.Injector
 import local.oss.chronicle.application.MainActivity.Companion.FLAG_OPEN_ACTIVITY_TO_AUDIOBOOK_WITH_ID
@@ -43,7 +44,10 @@ class DownloadNotificationWorker(
 
     private val cancelAllDesc =
         applicationContext.getString(R.string.download_notification_cancel_all)
-    private val cancelAllIntent = Intent(ACTION_CANCEL_ALL_DOWNLOADS)
+    private val cancelAllIntent =
+        Intent(ACTION_CANCEL_ALL_DOWNLOADS).apply {
+            setPackage(applicationContext.packageName)
+        }
     private val cancelAllPendingIntent =
         PendingIntent.getBroadcast(
             applicationContext,
@@ -65,6 +69,27 @@ class DownloadNotificationWorker(
     private val refreshNotifFrequencyMS = 500L
     private val maxWaitToStartDurationMs = 10_000L
 
+    private val activeBookNotificationIds = mutableSetOf<Int>()
+
+    private suspend fun getDownloadsSuspend(): List<Download> =
+        suspendCancellableCoroutine { cont ->
+            fetch.getDownloads { downloads ->
+                if (cont.isActive) {
+                    cont.resume(downloads)
+                }
+            }
+        }
+
+    private fun cancelActiveDownloadNotifications() {
+        notificationManager.cancel(DOWNLOAD_NOTIF_SUMMARY_ID)
+        synchronized(activeBookNotificationIds) {
+            activeBookNotificationIds.forEach { notificationId ->
+                notificationManager.cancel(notificationId)
+            }
+            activeBookNotificationIds.clear()
+        }
+    }
+
     /** Adds a download for all tracks in book with [Audiobook.id] == [bookId] */
     override suspend fun doWork() =
         withContext(Dispatchers.IO) {
@@ -74,48 +99,41 @@ class DownloadNotificationWorker(
             val startedTimeStamp = System.currentTimeMillis()
             // Wait for at least [maxWaitToStartDurationMs] to ensure downloads have started
             while (hasActiveDownloads || System.currentTimeMillis() - startedTimeStamp < maxWaitToStartDurationMs) {
-                fetch.getDownloads { allDownloads ->
-                    val activeBooks =
-                        allDownloads.groupBy { it.group }
-                            .filter { (_, trackDownloads) ->
-                                trackDownloads.any { it.status in activeDownloadStatuses }
-                            }
-                            .mapKeys { (groupId, _) -> "plex:$groupId" }
-                    hasActiveDownloads = activeBooks.isNotEmpty()
-                    updateNotifications(activeBooks)
-                }
+                val allDownloads = getDownloadsSuspend()
+                val activeBooks =
+                    allDownloads.groupBy { it.group }
+                        .filter { (_, trackDownloads) ->
+                            trackDownloads.any { it.status in activeDownloadStatuses }
+                        }
+                        .mapKeys { (groupId, _) -> "plex:$groupId" }
+                hasActiveDownloads = activeBooks.isNotEmpty()
+                updateNotifications(activeBooks)
                 delay(refreshNotifFrequencyMS)
             }
 
-            notificationManager.cancelAll()
+            cancelActiveDownloadNotifications()
 
-            val workerContext = coroutineContext
-
-            fetch.getDownloads { downloads ->
-                CoroutineScope(workerContext).launch {
-                    withContext(Dispatchers.IO) {
-                        // Mark successful downloads as cached
-                        val successfulGroupIds =
-                            downloads.groupBy { it.group }
-                                .filter { group ->
-                                    group.value.all { it.status == Status.COMPLETED }
-                                }
-                                .map { "plex:${it.key}" }
-                        successfulGroupIds.forEach { groupId ->
-                            Timber.i("Book download success for ($groupId)")
-                            val tracksForBook =
-                                trackRepository.getAllTracksAsync().filter { it.parentKey == groupId }
-                            tracksForBook.forEach { track ->
-                                trackRepository.updateCachedStatus(track.id, true)
-                            }
-                            bookRepository.updateCachedStatus(groupId, true)
-                        }
-
-                        // Show notifications for finished/failed downloads, then remove them from Fetch
-                        showDownloadsCompleteNotification(downloads)
+            val downloads = getDownloadsSuspend()
+            // Mark successful downloads as cached before returning so WorkManager does not cancel it
+            val successfulGroupIds =
+                downloads.groupBy { it.group }
+                    .filter { group ->
+                        group.value.isNotEmpty() &&
+                            group.value.all { it.status == Status.COMPLETED && it.error == Error.NONE }
                     }
+                    .map { "plex:${it.key}" }
+            successfulGroupIds.forEach { groupId ->
+                Timber.i("Book download success for ($groupId)")
+                val tracksForBook =
+                    trackRepository.getAllTracksAsync().filter { it.parentKey == groupId }
+                tracksForBook.forEach { track ->
+                    trackRepository.updateCachedStatus(track.id, true)
                 }
+                bookRepository.updateCachedStatus(groupId, true)
             }
+
+            // Show notifications for finished/failed downloads, then remove them from Fetch
+            showDownloadsCompleteNotification(downloads)
 
             return@withContext Result.success()
         }
@@ -360,7 +378,7 @@ class DownloadNotificationWorker(
     ) {
         val size = downloadNotifications.size
         when {
-            size == 0 -> notificationManager.cancelAll()
+            size == 0 -> cancelActiveDownloadNotifications()
             size == 1 ->
                 showNotificationForeground(
                     downloadNotifications[0].second,
@@ -369,6 +387,9 @@ class DownloadNotificationWorker(
             size >= 2 -> {
                 showNotificationForeground(summaryNotification, DOWNLOAD_NOTIF_SUMMARY_ID)
                 downloadNotifications.forEach { (bookId, notification) ->
+                    synchronized(activeBookNotificationIds) {
+                        activeBookNotificationIds.add(bookId)
+                    }
                     notificationManager.notify(bookId, notification)
                 }
             }
@@ -450,6 +471,7 @@ class DownloadNotificationWorker(
                 applicationContext,
                 ACTION_CANCEL_BOOK_DOWNLOAD_ID + bookId.hashCode(),
                 Intent(ACTION_CANCEL_BOOK_DOWNLOAD).apply {
+                    setPackage(applicationContext.packageName)
                     putExtra(KEY_BOOK_ID, bookId)
                 },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
