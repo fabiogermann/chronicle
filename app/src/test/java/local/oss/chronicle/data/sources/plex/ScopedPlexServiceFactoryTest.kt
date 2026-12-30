@@ -29,7 +29,8 @@ class ScopedPlexServiceFactoryTest {
     fun setup() {
         // Create real Moshi with KotlinJsonAdapterFactory (critical for the bug fix)
         moshi =
-            Moshi.Builder()
+            Moshi
+                .Builder()
                 .add(KotlinJsonAdapterFactory())
                 .build()
 
@@ -226,5 +227,15 @@ class ScopedPlexServiceFactoryTest {
         // can be deserialized, which would fail with bare Moshi.Builder().build()
         // This is validated in integration tests.
         assert(service is PlexMediaService)
+    }
+
+    @Test
+    fun `createClient configures PlexDirectDns`() {
+        val customDns = PlexDirectDns()
+        val dnsFactory = ScopedPlexServiceFactory(moshi, plexPrefsRepo, plexConfig, customDns)
+
+        val client = dnsFactory.createClient("test-token")
+
+        assertSame(customDns, client.dns)
     }
 }

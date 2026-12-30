@@ -27,15 +27,20 @@ import local.oss.chronicle.features.player.*
 import local.oss.chronicle.features.player.MediaPlayerService.Companion.EXOPLAYER_BACK_BUFFER_DURATION_MILLIS
 import local.oss.chronicle.features.player.MediaPlayerService.Companion.EXOPLAYER_MAX_BUFFER_DURATION_MILLIS
 import local.oss.chronicle.features.player.MediaPlayerService.Companion.EXOPLAYER_MIN_BUFFER_DURATION_MILLIS
+import local.oss.chronicle.injection.modules.AppModule
 import local.oss.chronicle.injection.scopes.ServiceScope
 import local.oss.chronicle.util.PackageValidator
 import local.oss.chronicle.util.SecurityUtils
+import okhttp3.OkHttpClient
 import timber.log.Timber
+import javax.inject.Named
 import kotlin.time.ExperimentalTime
 
 @ExperimentalTime
 @Module
-class ServiceModule(private val service: MediaPlayerService) {
+class ServiceModule(
+    private val service: MediaPlayerService,
+) {
     companion object {
         // Attribution tag for audio operations (must match manifest declaration)
         private const val ATTRIBUTION_TAG_MEDIA_PLAYBACK = "chronicle_media_playback"
@@ -69,30 +74,32 @@ class ServiceModule(private val service: MediaPlayerService) {
     @Provides
     @ServiceScope
     fun exoPlayer(): ExoPlayer =
-        ExoPlayer.Builder(attributedContext)
+        ExoPlayer
+            .Builder(attributedContext)
             // Disable embedded ID3 metadata parsing (e.g. APIC artwork frames). Chronicle fetches
             // cover art separately via Plex, and cloning large embedded images into MediaMetadata
             // caused OutOfMemoryError in MediaMetadata.Builder.maybeSetArtworkData.
             .setMediaSourceFactory(
                 androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
                     attributedContext,
-                    androidx.media3.extractor.DefaultExtractorsFactory()
+                    androidx.media3.extractor
+                        .DefaultExtractorsFactory()
                         .setMp3ExtractorFlags(
                             androidx.media3.extractor.mp3.Mp3Extractor.FLAG_DISABLE_ID3_METADATA,
                         ),
                 ),
-            )
-            .setLoadControl(
-            // increase buffer size across the board as ExoPlayer defaults are set for video
-            DefaultLoadControl.Builder().setBackBuffer(EXOPLAYER_BACK_BUFFER_DURATION_MILLIS, true)
-                .setBufferDurationsMs(
-                    EXOPLAYER_MIN_BUFFER_DURATION_MILLIS,
-                    EXOPLAYER_MAX_BUFFER_DURATION_MILLIS,
-                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
-                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
-                )
-                .build(),
-        ).build()
+            ).setLoadControl(
+                // increase buffer size across the board as ExoPlayer defaults are set for video
+                DefaultLoadControl
+                    .Builder()
+                    .setBackBuffer(EXOPLAYER_BACK_BUFFER_DURATION_MILLIS, true)
+                    .setBufferDurationsMs(
+                        EXOPLAYER_MIN_BUFFER_DURATION_MILLIS,
+                        EXOPLAYER_MAX_BUFFER_DURATION_MILLIS,
+                        DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                        DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+                    ).build(),
+            ).build()
 
     @Provides
     @ServiceScope
@@ -156,7 +163,10 @@ class ServiceModule(private val service: MediaPlayerService) {
 
     @Provides
     @ServiceScope
-    fun plexDataSourceFactory(plexPrefs: PlexPrefsRepo): PlexHttpDataSourceFactory {
+    fun plexDataSourceFactory(
+        plexPrefs: PlexPrefsRepo,
+        @Named(AppModule.OKHTTP_CLIENT_STREAMING) streamingOkHttpClient: OkHttpClient,
+    ): PlexHttpDataSourceFactory {
         // Log token state at factory creation for race condition diagnosis
         val serverTokenHash = SecurityUtils.hashToken(plexPrefs.server?.accessToken)
         val userTokenHash = SecurityUtils.hashToken(plexPrefs.user?.authToken)
@@ -173,6 +183,7 @@ class ServiceModule(private val service: MediaPlayerService) {
         return PlexHttpDataSourceFactory(
             context = service.applicationContext,
             plexPrefsRepo = plexPrefs,
+            callFactory = streamingOkHttpClient,
         )
     }
 
@@ -217,6 +228,5 @@ class ServiceModule(private val service: MediaPlayerService) {
 
     @Provides
     @ServiceScope
-    fun voiceCommandBridgeAudio(serviceScope: kotlinx.coroutines.CoroutineScope): VoiceCommandBridgeAudio =
-        VoiceCommandBridgeAudio(service, serviceScope)
+    fun voiceCommandBridgeAudio(serviceScope: kotlinx.coroutines.CoroutineScope): VoiceCommandBridgeAudio = VoiceCommandBridgeAudio(service, serviceScope)
 }

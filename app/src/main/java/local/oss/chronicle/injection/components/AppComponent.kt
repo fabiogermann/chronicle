@@ -21,7 +21,9 @@ import local.oss.chronicle.features.login.ChooseUserFragment
 import local.oss.chronicle.features.login.LoginFragment
 import local.oss.chronicle.features.login.PlexOAuthDialogFragment
 import local.oss.chronicle.injection.modules.AppModule
+import okhttp3.OkHttpClient
 import java.io.File
+import javax.inject.Named
 import javax.inject.Singleton
 
 @Singleton
@@ -99,6 +101,9 @@ interface AppComponent {
     fun scopedPlexServiceFactory(): ScopedPlexServiceFactory
 
     fun playbackUrlResolver(): PlaybackUrlResolver
+
+    @Named(AppModule.OKHTTP_CLIENT_STREAMING)
+    fun streamingOkHttpClient(): OkHttpClient
 
     // Inject
     fun inject(chronicleApplication: ChronicleApplication)

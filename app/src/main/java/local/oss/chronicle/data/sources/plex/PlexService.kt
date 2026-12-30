@@ -50,7 +50,7 @@ interface PlexMediaService {
     @GET("{url}/identity")
     suspend fun checkServer(
         @Path("url", encoded = true) url: String,
-    ): Response<PlexMediaContainer>
+    ): Response<PlexMediaContainerWrapper>
 
     @GET("/library/sections/{libraryId}/all?type=$MEDIA_TYPE_ALBUM")
     suspend fun retrieveAllAlbums(
