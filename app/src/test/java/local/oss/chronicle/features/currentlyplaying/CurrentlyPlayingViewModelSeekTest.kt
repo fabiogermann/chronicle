@@ -1,6 +1,7 @@
 package local.oss.chronicle.features.currentlyplaying
 
 import android.content.SharedPreferences
+import android.os.SystemClock
 import android.support.v4.media.session.MediaControllerCompat
 import android.text.format.DateUtils
 import android.util.Log
@@ -14,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -27,6 +29,9 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * Tests for CurrentlyPlayingViewModel.seekTo() method.
@@ -40,6 +45,8 @@ import org.junit.Test
  * - AudiobookMediaSessionCallback.onSeekTo() will then add the chapter offset
  */
 @ExperimentalCoroutinesApi
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, sdk = [33])
 class CurrentlyPlayingViewModelSeekTest {
     @get:Rule
     val instantTaskExecutorRule = InstantTaskExecutorRule()
@@ -97,6 +104,9 @@ class CurrentlyPlayingViewModelSeekTest {
 
         mockkStatic(DateUtils::class)
         every { DateUtils.formatElapsedTime(any(), any()) } returns "0:00"
+
+        mockkStatic(SystemClock::class)
+        every { SystemClock.elapsedRealtime() } returns 0L
 
         // Mock dependencies
         val mockBookRepository = mockk<IBookRepository>(relaxed = true)
@@ -239,5 +249,51 @@ class CurrentlyPlayingViewModelSeekTest {
             // Then transportControls.seekTo() should be called with 2500000ms (chapter-relative)
             // NOT with 12500000ms (absolute position)
             verify { mockTransportControls.seekTo(2500000L) }
+        }
+
+    @Test
+    fun `seekTo with empty chapter seeks by track duration`() =
+        runTest {
+            every { mockCurrentlyPlaying.chapter } returns MutableStateFlow(EMPTY_CHAPTER)
+            every { mockCurrentlyPlaying.track } returns MutableStateFlow(testTrack)
+            every { mockMediaServiceConnection.nowPlaying } returns
+                MutableLiveData(mockk(relaxed = true))
+
+            viewModel =
+                CurrentlyPlayingViewModel(
+                    bookRepository = mockk(relaxed = true),
+                    trackRepository = mockk(relaxed = true),
+                    localBroadcastManager = mockk(relaxed = true),
+                    mediaServiceConnection = mockMediaServiceConnection,
+                    prefsRepo = mockk(relaxed = true),
+                    plexConfig =
+                        mockk(relaxed = true) {
+                            every { isConnected } returns MutableLiveData(true)
+                        },
+                    currentlyPlaying = mockCurrentlyPlaying,
+                    sharedPrefs = mockk(relaxed = true),
+                )
+
+            // Trigger asLiveData() collection so currentTrack.value is populated
+            viewModel.currentTrack.observeForever {}
+            viewModel.currentChapter.observeForever {}
+            testScheduler.advanceUntilIdle()
+
+            viewModel.seekTo(percentProgress = 0.5)
+
+            // 50% of 10,000,000ms track duration = 5,000,000ms
+            verify { mockTransportControls.seekTo(5_000_000L) }
+        }
+
+    @Test
+    fun `startSliding cancels pending seekTo reset timer`() =
+        runTest {
+            viewModel.seekTo(percentProgress = 0.5)
+            advanceTimeBy(1_000L)
+
+            viewModel.startSliding()
+            advanceTimeBy(1_000L)
+
+            assert(viewModel.isSliding)
         }
 }

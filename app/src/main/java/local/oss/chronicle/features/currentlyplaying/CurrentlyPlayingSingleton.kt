@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.onEach
 import local.oss.chronicle.data.model.*
 import local.oss.chronicle.features.player.PlaybackStateController
 import timber.log.Timber
+import java.util.concurrent.CopyOnWriteArrayList
 import javax.inject.Inject
 import javax.inject.Singleton
 import local.oss.chronicle.features.player.OnChapterChangeListener as NewOnChapterChangeListener
@@ -36,6 +37,13 @@ interface CurrentlyPlaying {
     val chapter: StateFlow<Chapter>
 
     fun setOnChapterChangeListener(listener: OnChapterChangeListener)
+
+    fun addOnChapterChangeListener(listener: OnChapterChangeListener) {
+        setOnChapterChangeListener(listener)
+    }
+
+    fun removeOnChapterChangeListener(listener: OnChapterChangeListener) {
+    }
 
     fun update(
         track: MediaItemTrack,
@@ -111,7 +119,7 @@ class CurrentlyPlayingSingleton
         val state: StateFlow<local.oss.chronicle.features.player.PlaybackState>
             get() = playbackStateController.state
 
-        private var listener: OnChapterChangeListener? = null
+        private val listeners = CopyOnWriteArrayList<OnChapterChangeListener>()
 
         init {
             // Bridge controller state to backward compatibility flows
@@ -151,7 +159,7 @@ class CurrentlyPlayingSingleton
                         chapterIndex: Int,
                     ) {
                         if (newChapter != null) {
-                            listener?.onChapterChange(newChapter)
+                            listeners.forEach { it.onChapterChange(newChapter) }
                         }
                     }
                 },
@@ -159,7 +167,17 @@ class CurrentlyPlayingSingleton
         }
 
         override fun setOnChapterChangeListener(listener: OnChapterChangeListener) {
-            this.listener = listener
+            addOnChapterChangeListener(listener)
+        }
+
+        override fun addOnChapterChangeListener(listener: OnChapterChangeListener) {
+            if (!listeners.contains(listener)) {
+                listeners.add(listener)
+            }
+        }
+
+        override fun removeOnChapterChangeListener(listener: OnChapterChangeListener) {
+            listeners.remove(listener)
         }
 
         /**

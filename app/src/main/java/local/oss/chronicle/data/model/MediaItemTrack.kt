@@ -415,13 +415,7 @@ fun MediaItemTrack.toMediaMetadata(plexConfig: PlexConfig): MediaMetadataCompat 
 }
 
 fun List<MediaItemTrack>.asChapterList(bookId: String = NO_AUDIOBOOK_FOUND_ID): List<Chapter> {
-    val outList = mutableListOf<Chapter>()
-    var cumStartOffset = 0L
-    for (track in this) {
-        outList.add(track.asChapter(cumStartOffset, bookId))
-        cumStartOffset += track.duration
-    }
-    return outList
+    return map { track -> track.asChapter(0L, bookId) }
 }
 
 fun MediaItemTrack.asChapter(

@@ -3,6 +3,7 @@ package local.oss.chronicle.features.player
 import local.oss.chronicle.data.model.Audiobook
 import local.oss.chronicle.data.model.Chapter
 import local.oss.chronicle.data.model.MediaItemTrack
+import local.oss.chronicle.data.model.asChapterList
 import local.oss.chronicle.data.sources.plex.PlexMediaSource
 import org.hamcrest.MatcherAssert.assertThat
 import org.hamcrest.Matchers.closeTo
@@ -1379,5 +1380,32 @@ class PlaybackStateTest {
         val selectedChapter = state.currentChapter
         assertThat("Expected content chapter", selectedChapter?.title, `is`("Chapter 1"))
         assertThat("Expected meaningful duration", state.currentChapterDurationMs >= 30_000L, `is`(true))
+    }
+
+    @Test
+    fun `asChapterList uses track-relative offsets so multi-track chapters report correct position`() {
+        val chapters = testTracks.asChapterList(testAudiobook.id)
+
+        // Every synthetic track chapter must start at 0L (track-relative, not cumulative)
+        assertThat(chapters[0].startTimeOffset, `is`(0L))
+        assertThat(chapters[0].endTimeOffset, `is`(60_000L))
+        assertThat(chapters[1].startTimeOffset, `is`(0L))
+        assertThat(chapters[1].endTimeOffset, `is`(60_000L))
+        assertThat(chapters[2].startTimeOffset, `is`(0L))
+        assertThat(chapters[2].endTimeOffset, `is`(60_000L))
+
+        // Playing track 2 (index 1) at 5s must report 5s chapter position (not 0s)
+        val state =
+            PlaybackState(
+                audiobook = testAudiobook,
+                tracks = testTracks,
+                chapters = chapters,
+                currentTrackIndex = 1,
+                currentTrackPositionMs = 5_000L,
+            )
+
+        assertThat(state.currentChapter?.trackId, `is`("plex:2"))
+        assertThat(state.currentChapterPositionMs, `is`(5_000L))
+        assertThat(state.currentChapterDurationMs, `is`(60_000L))
     }
 }

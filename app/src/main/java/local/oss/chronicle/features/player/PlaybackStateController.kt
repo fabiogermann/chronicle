@@ -261,8 +261,13 @@ class PlaybackStateController
             val newChapter = newState.currentChapter
             val newChapterIndex = newState.currentChapterIndex
 
-            // Compare by chapter identity (startTimeOffset is unique per chapter)
-            if (previousChapter?.startTimeOffset != newChapter?.startTimeOffset) {
+            // Compare by trackId, startTimeOffset, and index so transitions between
+            // tracks whose chapters both start at 0L still notify listeners.
+            val chapterChanged =
+                previousChapter?.trackId != newChapter?.trackId ||
+                    previousChapter?.startTimeOffset != newChapter?.startTimeOffset ||
+                    previousChapter?.index != newChapter?.index
+            if (chapterChanged) {
                 Timber.d("$TAG: Chapter changed from ${previousChapter?.title} to ${newChapter?.title}")
                 chapterChangeListeners.forEach { listener ->
                     listener.onChapterChanged(previousChapter, newChapter, newChapterIndex)

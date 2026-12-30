@@ -32,7 +32,6 @@ class MediaServiceConnection
             object : MediaBrowserCompat.ConnectionCallback() {
                 override fun onConnected() {
                     isConnecting = false // Clear connecting flag
-                    isConnected.postValue(true)
 
                     // Create a MediaControllerCompat from the session token
                     mediaController =
@@ -44,17 +43,22 @@ class MediaServiceConnection
                             this@MediaServiceConnection.transportControls = transportControls
                         }
 
-                    // If the service already exists, bind the state right now
-                    if (mediaController?.playbackState?.state ?: STATE_NONE != STATE_NONE) {
-                        playbackState.postValue(
-                            mediaController?.playbackState ?: EMPTY_PLAYBACK_STATE,
-                        )
-                        nowPlaying.postValue(mediaController?.metadata ?: NOTHING_PLAYING)
+                    // Update LiveData synchronously on the main thread before running pending
+                    // callbacks so callers checking isConnected.value / playbackState.value see
+                    // the connected state immediately.
+                    isConnected.value = true
+                    mediaController?.playbackState?.takeIf { it.state != STATE_NONE }?.let {
+                        playbackState.value = it
                     }
+                    mediaController
+                        ?.metadata
+                        ?.takeIf { !it.id.isNullOrEmpty() && !it.title.isNullOrEmpty() }
+                        ?.let { nowPlaying.value = it }
 
-                    // Execute pending callbacks
-                    pendingConnectCallbacks.forEach { it.invoke() }
+                    // Execute pending callbacks from a snapshot to avoid re-entrant modification
+                    val callbacks = pendingConnectCallbacks.toList()
                     pendingConnectCallbacks.clear()
+                    callbacks.forEach { it.invoke() }
                 }
 
                 override fun onConnectionSuspended() {
@@ -88,23 +92,17 @@ class MediaServiceConnection
         var transportControls: MediaControllerCompat.TransportControls? = null
 
         inner class MediaControllerCallback : MediaControllerCompat.Callback() {
-            // Dangerous- easy to leak this lambda as [MediaServiceConnection] is application-scoped
-            var onConnected: () -> Unit? = {}
-
             override fun onSessionReady() {
                 Timber.i("MediaController session ready")
-                onConnected.invoke()
                 super.onSessionReady()
             }
 
             override fun onPlaybackStateChanged(state: PlaybackStateCompat?) {
-                onConnected = {}
                 Timber.i("MediaController state: $state")
                 playbackState.postValue(state ?: EMPTY_PLAYBACK_STATE)
             }
 
             override fun onMetadataChanged(metadata: MediaMetadataCompat?) {
-                onConnected = {}
                 Timber.i("MediaController metadata: ${metadata?.describe()}")
                 if (metadata?.id == null || metadata.title == null) {
                     nowPlaying.postValue(NOTHING_PLAYING)
@@ -114,8 +112,8 @@ class MediaServiceConnection
             }
 
             override fun onSessionDestroyed() {
-                onConnected = {}
                 Timber.i("MediaController callback is kill")
+                transportControls = null
                 isConnected.postValue(false)
                 super.onSessionDestroyed()
             }
@@ -125,8 +123,8 @@ class MediaServiceConnection
             Timber.i("Disconnecting MediaServiceConnection")
             isConnecting = false
             pendingConnectCallbacks.clear()
+            transportControls = null
             isConnected.postValue(false)
-            mediaControllerCallback.onConnected = {}
             mediaController?.unregisterCallback(mediaControllerCallback)
             mediaBrowser.disconnect()
         }
@@ -150,13 +148,12 @@ class MediaServiceConnection
                 onConnected.invoke()
                 return
             }
+            pendingConnectCallbacks.add(onConnected)
             if (isConnecting) {
                 Timber.d("Connection in progress, queueing callback")
-                pendingConnectCallbacks.add(onConnected)
                 return
             }
             isConnecting = true
-            mediaControllerCallback.onConnected = onConnected
             mediaBrowser.connect()
         }
     }

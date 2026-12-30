@@ -80,6 +80,13 @@ class SimpleProgressUpdater
         var mediaController: MediaControllerCompat? = null
 
         /**
+         * Optional main-thread provider returning the live ExoPlayer position in ms (or `< 0L` if
+         * unavailable). Used by [startRegularProgressUpdates] so progress never freezes on a
+         * stale [MediaPlayerService.EXTRA_ABSOLUTE_TRACK_POSITION] snapshot.
+         */
+        var currentPositionProvider: (() -> Long)? = null
+
+        /**
          * Frequency of progress updates.
          * Set to 1 second for responsive UI updates. Combined with NETWORK_CALL_FREQUENCY=30,
          * this sends progress to Plex every 30 seconds.
@@ -100,79 +107,72 @@ class SimpleProgressUpdater
          */
         override fun startRegularProgressUpdates() {
             requireNotNull(mediaController).let { controller ->
-                // Use the absolute track position from extras as baseline
-                val absolutePositionFromExtras = controller.playbackState?.extras?.getLong(MediaPlayerService.EXTRA_ABSOLUTE_TRACK_POSITION) ?: 0L
-
-                // Get auto-calculated chapter-relative position
-                val chapterRelativePosition = controller.playbackState?.currentPlayBackPosition ?: 0L
-
-                // Get chapter info to convert chapter-relative to absolute
-                val chapter = currentlyPlaying.chapter.value
-
-                // Calculate absolute position: use chapter-relative auto-calculated position + chapter start
-                // Fall back to extras if no valid chapter
-                val playerPosition =
-                    if (chapter != EMPTY_CHAPTER && chapterRelativePosition >= 0) {
-                        chapter.startTimeOffset + chapterRelativePosition
-                    } else {
-                        // No chapter or invalid chapter-relative position: use absolute from extras
-                        absolutePositionFromExtras
-                    }
-                val isPlaying = controller.playbackState?.isPlaying != false
+                val isPlaying = controller.playbackState?.isPlaying == true
                 val playbackState = controller.playbackState?.state
-
-                // [ChapterDebug] Log the raw player state before updating progress
-                Timber.d(
-                    "[ChapterDebug] startRegularProgressUpdates: " +
-                        "playerPosition=$playerPosition, " +
-                        "isPlaying=$isPlaying, " +
-                        "playbackState=$playbackState, " +
-                        "trackId=${controller.metadata?.id}",
-                )
-
                 if (isPlaying) {
-                    serviceScope.launch(context = serviceScope.coroutineContext + Dispatchers.IO) {
-                        updateProgress(
-                            controller.metadata?.id ?: TRACK_NOT_FOUND,
-                            MediaPlayerService.PLEX_STATE_PLAYING,
-                            playerPosition,
-                            false,
-                        )
-                    }
+                    val playerPosition = resolveCurrentPosition(controller, allowLiveProvider = true)
+
+                    // [ChapterDebug] Log the raw player state before updating progress
+                    Timber.d(
+                        "[ChapterDebug] startRegularProgressUpdates: " +
+                            "playerPosition=$playerPosition, " +
+                            "isPlaying=$isPlaying, " +
+                            "playbackState=$playbackState, " +
+                            "trackId=${controller.metadata?.id}",
+                    )
+
+                    updateProgress(
+                        controller.metadata?.id ?: TRACK_NOT_FOUND,
+                        MediaPlayerService.PLEX_STATE_PLAYING,
+                        playerPosition,
+                        false,
+                    )
                 }
             }
             handler.postDelayed(updateProgressAction, updateProgressFrequencyMs)
         }
 
+        private fun resolveCurrentPosition(
+            controller: MediaControllerCompat,
+            allowLiveProvider: Boolean,
+        ): Long {
+            val livePlayerPosition =
+                if (allowLiveProvider) {
+                    currentPositionProvider?.invoke()?.takeIf { it >= 0L }
+                } else {
+                    null
+                }
+            if (livePlayerPosition != null) {
+                return livePlayerPosition
+            }
+
+            val absolutePositionFromExtras =
+                controller.playbackState?.extras?.getLong(MediaPlayerService.EXTRA_ABSOLUTE_TRACK_POSITION) ?: 0L
+            val chapterRelativePosition = controller.playbackState?.currentPlayBackPosition ?: 0L
+            val chapter = currentlyPlaying.chapter.value
+            return if (chapter != EMPTY_CHAPTER && chapterRelativePosition >= 0) {
+                chapter.startTimeOffset + chapterRelativePosition
+            } else {
+                absolutePositionFromExtras
+            }
+        }
+
         override fun updateProgressWithoutParameters() {
             val controller = mediaController ?: return
+            val state = controller.playbackState?.state ?: return
             val playbackState =
-                when (controller.playbackState.state) {
+                when (state) {
                     PlaybackStateCompat.STATE_PLAYING -> MediaPlayerService.PLEX_STATE_PLAYING
                     PlaybackStateCompat.STATE_PAUSED -> MediaPlayerService.PLEX_STATE_PAUSED
                     PlaybackStateCompat.STATE_STOPPED -> MediaPlayerService.PLEX_STATE_PAUSED
                     else -> ""
                 }
-            val currentTrack = controller.metadata.id ?: return
-
-            // Use the absolute track position from extras as baseline
-            val absolutePositionFromExtras = controller.playbackState?.extras?.getLong(MediaPlayerService.EXTRA_ABSOLUTE_TRACK_POSITION) ?: 0L
-
-            // Get auto-calculated chapter-relative position
-            val chapterRelativePosition = controller.playbackState?.currentPlayBackPosition ?: 0L
-
-            // Get chapter info to convert chapter-relative to absolute
-            val chapter = currentlyPlaying.chapter.value
-
-            // Calculate absolute position: use chapter-relative auto-calculated position + chapter start
-            // Fall back to extras if no valid chapter
+            val currentTrack = controller.metadata?.id ?: return
             val playerPosition =
-                if (chapter != EMPTY_CHAPTER && chapterRelativePosition >= 0) {
-                    chapter.startTimeOffset + chapterRelativePosition
-                } else {
-                    // No chapter or invalid chapter-relative position: use absolute from extras
-                    absolutePositionFromExtras
-                }
+                resolveCurrentPosition(
+                    controller = controller,
+                    allowLiveProvider = Looper.myLooper() == Looper.getMainLooper(),
+                )
             updateProgress(
                 currentTrack,
                 playbackState,
