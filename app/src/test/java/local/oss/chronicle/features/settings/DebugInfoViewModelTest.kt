@@ -1,20 +1,35 @@
 package local.oss.chronicle.features.settings
 
+import androidx.arch.core.executor.testing.InstantTaskExecutorRule
 import androidx.lifecycle.MutableLiveData
 import com.google.common.truth.Truth.assertThat
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import local.oss.chronicle.data.model.ServerModel
 import local.oss.chronicle.data.sources.plex.PlexConfig
 import local.oss.chronicle.data.sources.plex.PlexMediaService
 import local.oss.chronicle.data.sources.plex.PlexPrefsRepo
 import local.oss.chronicle.data.sources.plex.model.Connection
+import local.oss.chronicle.data.sources.plex.model.PlexMediaContainer
+import local.oss.chronicle.data.sources.plex.model.PlexMediaContainerWrapper
 import local.oss.chronicle.data.sources.plex.model.PlexUser
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import retrofit2.Response
 
 /**
  * Tests for [DebugInfoViewModel.buildDiagnosticsReport] — the single choke point behind the
@@ -27,6 +42,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [33])
 class DebugInfoViewModelTest {
+    @get:Rule
+    val instantTaskExecutorRule = InstantTaskExecutorRule()
+
     private val accountToken = "acc0un7T0kenABCDEFGHIJ"
     private val userToken = "u5erT0kenABCDEFGHIJKLMN"
     private val serverToken = "5erverT0kenABCDEFGHIJKL"
@@ -128,5 +146,52 @@ class DebugInfoViewModelTest {
         assertThat(report).doesNotContain(serverToken)
         assertThat(report).contains("not run")
         assertThat(report).contains("not connected")
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `testAllConnections extracts server version from PlexMediaContainerWrapper`() =
+        runTest {
+            val testDispatcher = StandardTestDispatcher(testScheduler)
+            Dispatchers.setMain(testDispatcher)
+            try {
+                val version = "1.43.6.11212-fa660d0cd"
+                // Set activeUrl to a placeholder/different URL so the connection is UNTESTED
+                // and testAllConnections() actually probes it via checkServer().
+                plexConfig.url = PlexConfig.PLACEHOLDER_URL
+                coEvery { plexMediaService.checkServer(any()) } returns
+                    Response.success(
+                        PlexMediaContainerWrapper(
+                            plexMediaContainer = PlexMediaContainer(version = version),
+                        ),
+                    )
+                val vm = viewModel()
+
+                vm.testAllConnections()
+                advanceUntilIdle()
+
+                val report = vm.buildDiagnosticsReport()
+                assertThat(report).contains("Server version: $version")
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
+
+    @Test
+    fun `Moshi deserializes Plex identity JSON into PlexMediaContainerWrapper`() {
+        val moshi =
+            Moshi
+                .Builder()
+                .add(KotlinJsonAdapterFactory())
+                .build()
+        val adapter = moshi.adapter(PlexMediaContainerWrapper::class.java)
+        val json =
+            """{"MediaContainer":{"size":0,"apiVersion":"1.2.5","claimed":true,""" +
+                """"machineIdentifier":"abc","version":"1.43.6.11212-fa660d0cd"}}"""
+
+        val parsed = adapter.fromJson(json)
+
+        assertThat(parsed).isNotNull()
+        assertThat(parsed!!.plexMediaContainer.version).isEqualTo("1.43.6.11212-fa660d0cd")
     }
 }

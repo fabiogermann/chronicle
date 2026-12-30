@@ -88,7 +88,8 @@ open class ChronicleApplication : Application() {
     override fun onCreate() {
         if (USE_STRICT_MODE && BuildConfig.DEBUG) {
             StrictMode.setThreadPolicy(
-                StrictMode.ThreadPolicy.Builder()
+                StrictMode.ThreadPolicy
+                    .Builder()
 //                    choose which ones you want
 //                    .detectDiskReads()
 //                    .detectDiskWrites()
@@ -98,7 +99,8 @@ open class ChronicleApplication : Application() {
                     .build(),
             )
             StrictMode.setVmPolicy(
-                VmPolicy.Builder()
+                VmPolicy
+                    .Builder()
                     .detectLeakedSqlLiteObjects()
                     .detectLeakedClosableObjects()
                     .detectActivityLeaks()
@@ -228,8 +230,14 @@ open class ChronicleApplication : Application() {
 
     @OptIn(InternalCoroutinesApi::class)
     private fun setupNetwork(plexPrefs: PlexPrefsRepo) {
-        val connectivityManager =
-            getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val server = plexPrefs.server
+        if (server != null) {
+            Timber.d(
+                "URL_DEBUG: App startup - stored server '${server.name}' has ${server.connections.size} connections: ${server.connections.map { "${it.uri} (local=${it.local})" }}",
+            )
+            plexConfig.setPotentialConnections(server.connections)
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             // Fix #2: replace the legacy registerDefaultNetworkCallback path with the
             // NetworkMonitor-backed ConnectionRefreshCoordinator. The coordinator:
@@ -239,8 +247,6 @@ open class ChronicleApplication : Application() {
             //   - re-resolves every persisted library proactively,
             //   - debounces rapid flapping, and
             //   - fires a one-shot startup refresh if the network is already up.
-            // Touching the unused `connectivityManager` would be wasteful — the coordinator's
-            // internal NetworkMonitor registers its own NetworkCallback.
             connectionRefreshCoordinator.start(applicationScope)
         } else {
             // network listener for sdk 24 and below (dead code at current minSdk but kept for
@@ -253,13 +259,8 @@ open class ChronicleApplication : Application() {
                 },
             )
         }
-        val server = plexPrefs.server
-        if (server != null) {
-            Timber.d(
-                "URL_DEBUG: App startup - stored server '${server.name}' has ${server.connections.size} connections: ${server.connections.map { "${it.uri} (local=${it.local})" }}",
-            )
-            plexConfig.setPotentialConnections(server.connections)
 
+        if (server != null) {
             // Check if we should refresh the server list
             val shouldRefresh = shouldRefreshServerList(plexPrefs.serverListLastRefreshed)
             Timber.d("Server list refresh check: shouldRefresh=$shouldRefresh, lastRefreshed=${plexPrefs.serverListLastRefreshed}")
@@ -269,7 +270,8 @@ open class ChronicleApplication : Application() {
                     val retrievedConnections: List<Connection> =
                         withTimeoutOrNull(4000L) {
                             try {
-                                plexLoginService.resources()
+                                plexLoginService
+                                    .resources()
                                     .filter { it.provides.contains("server") }
                                     .map { it.asServer() }
                                     .filter { it.serverId == server.serverId }
@@ -291,33 +293,35 @@ open class ChronicleApplication : Application() {
                             server.copy(
                                 connections = retrievedConnections,
                             )
+                        plexConfig.setPotentialConnections(retrievedConnections)
 
                         // Update timestamp after successful refresh
                         plexPrefs.serverListLastRefreshed = System.currentTimeMillis()
                         Timber.d("Server list refreshed successfully, timestamp updated")
+
+                        val state = plexConfig.connectionState.value
+                        val shouldReconnect =
+                            retrievedConnections != server.connections ||
+                                (
+                                    state != PlexConfig.ConnectionState.CONNECTED &&
+                                        state != PlexConfig.ConnectionState.CONNECTING
+                                )
+                        if (shouldReconnect) {
+                            try {
+                                Timber.i("Connection to server with refreshed connections!")
+                                plexConfig.connectToServerWithRetryAndState(plexMediaService)
+                            } catch (t: Throwable) {
+                                Timber.e("Exception in connectToServerWithRetryAndState in ChronicleApplication: $t")
+                            }
+                        }
                     } else {
                         // Network fetch failed or timed out - continue with cached connections
                         Timber.w("Failed to retrieve fresh connections, continuing with ${server.connections.size} cached connections")
                     }
-
-                    try {
-                        Timber.i("Connection to server!")
-                        plexConfig.connectToServer(plexMediaService)
-                    } catch (t: Throwable) {
-                        Timber.e("Exception in chooseViableConnections in ChronicleApplication: $t")
-                    }
                 }
             } else {
-                // No refresh needed - connect with cached connections
+                // No refresh needed - coordinator already runs the retry-enabled startup refresh.
                 Timber.d("Using cached server connections (${server.connections.size} connections)")
-                applicationScope.launch(unhandledExceptionHandler) {
-                    try {
-                        Timber.i("Connection to server!")
-                        plexConfig.connectToServer(plexMediaService)
-                    } catch (t: Throwable) {
-                        Timber.e("Exception in chooseViableConnections in ChronicleApplication: $t")
-                    }
-                }
             }
         }
     }
@@ -341,7 +345,7 @@ open class ChronicleApplication : Application() {
     // Connect to the first connection which can establish a connection
     @InternalCoroutinesApi
     private fun connectToServer() {
-        plexConfig.connectToServer(plexMediaService)
+        plexConfig.connectToServerWithRetryAndState(plexMediaService)
     }
 
     override fun onTrimMemory(level: Int) {

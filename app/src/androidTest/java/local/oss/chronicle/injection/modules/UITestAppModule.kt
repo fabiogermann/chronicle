@@ -43,7 +43,9 @@ import javax.inject.Named
 import javax.inject.Singleton
 
 @Module
-class UITestAppModule(private val context: Context) {
+class UITestAppModule(
+    private val context: Context,
+) {
     companion object {
         const val OKHTTP_CLIENT_MEDIA = "Media_Test"
         const val OKHTTP_CLIENT_LOGIN = "Login_Test"
@@ -116,10 +118,11 @@ class UITestAppModule(private val context: Context) {
     @Provides
     @Singleton
     fun provideExternalDeviceDirs(): List<File> =
-        ContextCompat.getExternalFilesDirs(
-            context,
-            null,
-        ).toList()
+        ContextCompat
+            .getExternalFilesDirs(
+                context,
+                null,
+            ).toList()
 
     @Provides
     @Singleton
@@ -133,16 +136,16 @@ class UITestAppModule(private val context: Context) {
     @Singleton
     fun fetchConfig(
         appContext: Context,
-        @Named(OKHTTP_CLIENT_MEDIA)
+        @Named(AppModule.OKHTTP_CLIENT_STREAMING)
         okHttpClient: OkHttpClient,
     ): FetchConfiguration =
-        FetchConfiguration.Builder(appContext)
+        FetchConfiguration
+            .Builder(appContext)
             .setDownloadConcurrentLimit(3)
             .createDownloadFileOnEnqueue(false)
             .enableAutoStart(false)
             .setAutoRetryMaxAttempts(1)
-            // TODO: this was broken when I set up Fetch, maybe figure it out at some point?
-//            .setHttpDownloader(OkHttpDownloader(okHttpClient))
+            .setHttpDownloader(OkHttpFetchDownloader(okHttpClient))
             .enableLogging(true)
             .build()
 
@@ -165,8 +168,11 @@ class UITestAppModule(private val context: Context) {
     fun mediaOkHttpClient(
         plexConfig: PlexConfig,
         loggingInterceptor: HttpLoggingInterceptor,
+        plexDirectDns: PlexDirectDns,
     ): OkHttpClient =
-        OkHttpClient.Builder()
+        OkHttpClient
+            .Builder()
+            .dns(plexDirectDns)
             .connectTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
@@ -177,12 +183,25 @@ class UITestAppModule(private val context: Context) {
 
     @Provides
     @Singleton
+    @Named(AppModule.OKHTTP_CLIENT_STREAMING)
+    fun streamingOkHttpClient(plexDirectDns: PlexDirectDns): OkHttpClient =
+        OkHttpClient
+            .Builder()
+            .dns(plexDirectDns)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+
+    @Provides
+    @Singleton
     @Named(OKHTTP_CLIENT_LOGIN)
     fun loginOkHttpClient(
         plexConfig: PlexConfig,
         loggingInterceptor: HttpLoggingInterceptor,
     ): OkHttpClient =
-        OkHttpClient.Builder()
+        OkHttpClient
+            .Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
@@ -196,7 +215,8 @@ class UITestAppModule(private val context: Context) {
     fun mediaRetrofit(
         @Named(OKHTTP_CLIENT_MEDIA) okHttpClient: OkHttpClient,
     ): Retrofit =
-        Retrofit.Builder()
+        Retrofit
+            .Builder()
             .addConverterFactory(MoshiConverterFactory.create())
             .client(okHttpClient)
             .baseUrl(PLACEHOLDER_URL) // this will be replaced by PlexInterceptor as needed
@@ -208,7 +228,8 @@ class UITestAppModule(private val context: Context) {
     fun loginRetrofit(
         @Named(OKHTTP_CLIENT_LOGIN) okHttpClient: OkHttpClient,
     ): Retrofit =
-        Retrofit.Builder()
+        Retrofit
+            .Builder()
             .addConverterFactory(MoshiConverterFactory.create())
             .client(okHttpClient)
             .baseUrl(PLACEHOLDER_URL) // this will be replaced by PlexInterceptor as needed
@@ -216,17 +237,15 @@ class UITestAppModule(private val context: Context) {
 
     @Provides
     @Singleton
-    fun provideMediaServiceConnection(): MediaServiceConnection {
-        return MediaServiceConnection(
+    fun provideMediaServiceConnection(): MediaServiceConnection =
+        MediaServiceConnection(
             context,
             ComponentName(context, MediaPlayerService::class.java),
         )
-    }
 
     @Provides
     @Singleton
-    fun provideMediaController(mediaServiceConnection: MediaServiceConnection): MediaControllerCompat? =
-        mediaServiceConnection.mediaController
+    fun provideMediaController(mediaServiceConnection: MediaServiceConnection): MediaControllerCompat? = mediaServiceConnection.mediaController
 
     @Provides
     @Singleton
@@ -249,8 +268,7 @@ class UITestAppModule(private val context: Context) {
 
     @Provides
     @Singleton
-    fun provideCurrentlyPlaying(playbackStateController: PlaybackStateController): CurrentlyPlaying =
-        CurrentlyPlayingSingleton(playbackStateController)
+    fun provideCurrentlyPlaying(playbackStateController: PlaybackStateController): CurrentlyPlaying = CurrentlyPlayingSingleton(playbackStateController)
 
     @Provides
     @Singleton
@@ -286,10 +304,7 @@ class UITestAppModule(private val context: Context) {
                     callerContext: Any?,
                 ): CacheKey = UrlQueryCacheKey(request.sourceUri)
 
-                protected override fun getCacheKeySourceUri(sourceUri: Uri): Uri {
-                    return sourceUri.query?.toUri() ?: "".toUri()
-                }
+                protected override fun getCacheKeySourceUri(sourceUri: Uri): Uri = sourceUri.query?.toUri() ?: "".toUri()
             },
-        )
-        .build()
+        ).build()
 }

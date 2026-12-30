@@ -3,8 +3,8 @@ package local.oss.chronicle.data.sources.plex
 import android.content.Context
 import android.os.Build
 import androidx.media3.common.util.Util
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -13,6 +13,8 @@ import kotlinx.coroutines.runBlocking
 import local.oss.chronicle.BuildConfig
 import local.oss.chronicle.application.Injector
 import local.oss.chronicle.util.SecurityUtils
+import okhttp3.Call
+import okhttp3.OkHttpClient
 import timber.log.Timber
 
 /**
@@ -44,6 +46,11 @@ import timber.log.Timber
 class PlexHttpDataSourceFactory(
     private val context: Context,
     private val plexPrefsRepo: PlexPrefsRepo,
+    private val callFactory: Call.Factory =
+        OkHttpClient
+            .Builder()
+            .dns(PlexDirectDns())
+            .build(),
 ) : HttpDataSource.Factory {
     /**
      * ServerConnectionResolver for library-aware token resolution.
@@ -149,7 +156,7 @@ class PlexHttpDataSourceFactory(
      * threads, never on the main thread.
      */
     override fun createDataSource(): HttpDataSource {
-        val factory = DefaultHttpDataSource.Factory()
+        val factory = OkHttpDataSource.Factory(callFactory)
 
         // Set user agent (static, safe to set once)
         factory.setUserAgent(Util.getUserAgent(context, APP_NAME))

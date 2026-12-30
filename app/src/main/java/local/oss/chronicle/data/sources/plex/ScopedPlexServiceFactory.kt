@@ -37,6 +37,7 @@ open class ScopedPlexServiceFactory
         private val moshi: Moshi,
         private val plexPrefsRepo: PlexPrefsRepo,
         private val plexConfig: PlexConfig,
+        private val plexDirectDns: PlexDirectDns = PlexDirectDns(),
     ) {
         /**
          * Cache key combining server URL and auth token.
@@ -119,7 +120,8 @@ open class ScopedPlexServiceFactory
 
             // Create Retrofit with library-specific base URL and DI-provided Moshi
             val retrofit =
-                Retrofit.Builder()
+                Retrofit
+                    .Builder()
                     .baseUrl(serverUrl)
                     .client(client)
                     .addConverterFactory(MoshiConverterFactory.create(moshi)) // FIX: Use DI Moshi!
@@ -135,6 +137,7 @@ open class ScopedPlexServiceFactory
         internal open fun createClient(authToken: String): OkHttpClient =
             OkHttpClient
                 .Builder()
+                .dns(plexDirectDns)
                 .addInterceptor(createScopedInterceptor(authToken))
                 .connectTimeout(30, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
@@ -152,10 +155,12 @@ open class ScopedPlexServiceFactory
          * @param authToken The auth token for this specific request
          * @return Interceptor that adds Plex headers to requests
          */
-        private fun createScopedInterceptor(authToken: String): Interceptor {
-            return Interceptor { chain ->
+        private fun createScopedInterceptor(authToken: String): Interceptor =
+            Interceptor { chain ->
                 val request =
-                    chain.request().newBuilder()
+                    chain
+                        .request()
+                        .newBuilder()
                         .header("Accept", "application/json")
                         .header("X-Plex-Platform", "Android")
                         .header("X-Plex-Provides", "player")
@@ -178,5 +183,4 @@ open class ScopedPlexServiceFactory
                     throw e
                 }
             }
-        }
     }
