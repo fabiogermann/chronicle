@@ -1,5 +1,9 @@
 package local.oss.chronicle.features.player
 
+import android.os.Bundle
+import android.support.v4.media.MediaMetadataCompat
+import android.support.v4.media.session.MediaControllerCompat
+import android.support.v4.media.session.PlaybackStateCompat
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequest
 import androidx.work.Operation
@@ -14,6 +18,7 @@ import local.oss.chronicle.data.local.IBookRepository
 import local.oss.chronicle.data.local.ITrackRepository
 import local.oss.chronicle.data.local.PrefsRepo
 import local.oss.chronicle.data.model.Audiobook
+import local.oss.chronicle.data.model.EMPTY_CHAPTER
 import local.oss.chronicle.data.model.MediaItemTrack
 import local.oss.chronicle.data.sources.plex.PlexMediaSource
 import local.oss.chronicle.features.currentlyplaying.CurrentlyPlaying
@@ -406,4 +411,80 @@ class ProgressUpdaterTest {
 
     // Normal track operation (no mismatch) is already verified by existing tests like
     // "updateProgress reads from PlaybackStateController not database"
+
+    @Test
+    fun `startRegularProgressUpdates uses currentPositionProvider when chapter is empty`() =
+        testScope.runTest {
+            val libraryId = "plex:library:1"
+            val bookId = "plex:100"
+            val trackId = "plex:101"
+            val book =
+                Audiobook(
+                    id = bookId,
+                    libraryId = libraryId,
+                    source = PlexMediaSource.MEDIA_SOURCE_ID_PLEX,
+                    title = "Book",
+                )
+            val track =
+                MediaItemTrack(
+                    id = trackId,
+                    parentKey = bookId,
+                    title = "Track 1",
+                    duration = 60_000L,
+                )
+            val stateFlow =
+                MutableStateFlow(
+                    PlaybackState(
+                        audiobook = book,
+                        tracks = listOf(track),
+                        currentTrackIndex = 0,
+                        currentTrackPositionMs = 1_000L,
+                        isPlaying = true,
+                    ),
+                )
+            whenever(playbackStateController.state).thenReturn(stateFlow)
+            whenever(currentlyPlaying.chapter).thenReturn(MutableStateFlow(EMPTY_CHAPTER))
+
+            val staleExtras =
+                Bundle().apply {
+                    putLong(MediaPlayerService.EXTRA_ABSOLUTE_TRACK_POSITION, 1_000L)
+                }
+            val playingState =
+                PlaybackStateCompat.Builder()
+                    .setState(PlaybackStateCompat.STATE_PLAYING, 1_000L, 1.0f)
+                    .setExtras(staleExtras)
+                    .build()
+            val metadata =
+                MediaMetadataCompat.Builder()
+                    .putString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID, trackId)
+                    .build()
+            val controller = org.mockito.kotlin.mock<MediaControllerCompat>()
+            whenever(controller.playbackState).thenReturn(playingState)
+            whenever(controller.metadata).thenReturn(metadata)
+
+            progressUpdater.mediaController = controller
+            progressUpdater.currentPositionProvider = { 42_000L }
+
+            progressUpdater.startRegularProgressUpdates()
+            testScheduler.advanceUntilIdle()
+            progressUpdater.cancel()
+
+            verify(playbackStateController).updatePosition(0, 42_000L)
+        }
+
+    @Test
+    fun `startRegularProgressUpdates ignores null playbackState`() =
+        testScope.runTest {
+            val controller = org.mockito.kotlin.mock<MediaControllerCompat>()
+            whenever(controller.playbackState).thenReturn(null)
+            whenever(controller.metadata).thenReturn(null)
+
+            progressUpdater.mediaController = controller
+            progressUpdater.startRegularProgressUpdates()
+            testScheduler.advanceUntilIdle()
+            progressUpdater.cancel()
+
+            verify(playbackStateController, never()).updatePosition(any(), any())
+            verify(bookRepository, never()).updateProgress(any(), any(), any())
+        }
 }

@@ -44,6 +44,7 @@ import local.oss.chronicle.data.local.PrefsRepo
 import local.oss.chronicle.data.model.EMPTY_AUDIOBOOK
 import local.oss.chronicle.data.model.EMPTY_CHAPTER
 import local.oss.chronicle.data.model.MediaItemTrack
+import local.oss.chronicle.data.model.NO_AUDIOBOOK_FOUND_ID
 import local.oss.chronicle.data.model.getActiveTrack
 import local.oss.chronicle.data.model.getProgress
 import local.oss.chronicle.data.model.toMediaItem
@@ -140,6 +141,22 @@ class MediaPlayerService :
         const val PLEX_STATE_PLAYING = "playing"
         const val PLEX_STATE_STOPPED = "stopped"
         const val PLEX_STATE_PAUSED = "paused"
+
+        /**
+         * Resolves the book ID to reload when the Plex server connection changes.
+         * Returns `null` when all active tracks are cached locally (downloaded playback does not
+         * depend on the remote server URL) or when no valid book ID can be determined.
+         */
+        internal fun bookIdForConnectionReload(
+            tracks: List<MediaItemTrack>,
+            activeBookId: String,
+        ): String? {
+            if (tracks.isNotEmpty() && tracks.all { it.cached }) {
+                return null
+            }
+            return activeBookId.takeUnless { it == NO_AUDIOBOOK_FOUND_ID || it.isBlank() }
+                ?: tracks.firstOrNull()?.parentKey?.takeUnless { it.isBlank() }
+        }
 
         /** Strings used to indicate playback errors */
         const val ACTION_PLAYBACK_ERROR = "playback error action intent"
@@ -339,6 +356,9 @@ class MediaPlayerService :
         )
 
         invalidatePlaybackParams()
+        (progressUpdater as? SimpleProgressUpdater)?.currentPositionProvider = {
+            currentPlayer?.takeIf { it.playbackState != Player.STATE_IDLE }?.currentPosition ?: -1L
+        }
         progressUpdater.startRegularProgressUpdates()
 
         plexConfig.connectionState.observeForever(serverChangedListener)
@@ -477,10 +497,12 @@ class MediaPlayerService :
         }
 
     private val serverChangedListener =
-        Observer<PlexConfig.ConnectionState> {
-            if (mediaController.playbackState.isPrepared) {
-                // Only can change server when playback is prepared because otherwise we would be
-                // attempting to load data on a null/empty tracklist
+        Observer<PlexConfig.ConnectionState> { connectionState ->
+            if (
+                connectionState == PlexConfig.ConnectionState.CONNECTED &&
+                mediaController.playbackState.isPrepared
+            ) {
+                // Only reload when a server connection becomes active and playback is prepared
                 onChangeConnection()
             }
         }
@@ -528,10 +550,19 @@ class MediaPlayerService :
      * Singleton we don't need to keep track of state here
      */
     private fun onChangeConnection() {
+        val bookId =
+            bookIdForConnectionReload(
+                tracks = trackListManager.trackList,
+                activeBookId = currentlyPlaying.book.value.id,
+            )
+        if (bookId == null) {
+            Timber.i("Skipping connection reload (book is cached locally or no active book)")
+            return
+        }
         when (mediaController.playbackState.state) {
             PlaybackStateCompat.STATE_PLAYING -> {
                 mediaSessionCallback.onPlayFromMediaId(
-                    trackListManager.trackList.map { it.id }.firstOrNull { true }.toString(),
+                    bookId,
                     Bundle().apply {
                         putString(KEY_SEEK_TO_TRACK_WITH_ID, ACTIVE_TRACK)
                         putLong(KEY_START_TIME_TRACK_OFFSET, USE_SAVED_TRACK_PROGRESS)
@@ -540,7 +571,7 @@ class MediaPlayerService :
             }
             PlaybackStateCompat.STATE_PAUSED, PlaybackStateCompat.STATE_BUFFERING -> {
                 mediaSessionCallback.onPrepareFromMediaId(
-                    trackListManager.trackList.map { it.id }.firstOrNull { true }.toString(),
+                    bookId,
                     Bundle().apply {
                         putString(KEY_SEEK_TO_TRACK_WITH_ID, ACTIVE_TRACK)
                         putLong(KEY_START_TIME_TRACK_OFFSET, USE_SAVED_TRACK_PROGRESS)
@@ -744,12 +775,17 @@ class MediaPlayerService :
         plexLoginRepo.loginEvent.removeObserver(loginStateObserver)
         librarySyncRepository.isRefreshing.removeObserver(librarySyncObserver)
 
-        // Send one last update to local/remote servers that playback has stopped
+        // Stop periodic ticks and clear the live position provider before teardown
+        progressUpdater.cancel()
+        (progressUpdater as? SimpleProgressUpdater)?.currentPositionProvider = null
+
+        // Send one last update to local/remote servers that playback has stopped, and clear
+        // controller state on a non-cancelled scope so serviceJob.cancel() does not abort them.
         val metadata = mediaController.metadata
         val trackId = metadata?.id
         Timber.d("onDestroy: metadata=${if (metadata != null) "present" else "null"}, trackId=$trackId")
+        val finalPosition = currentPlayer?.currentPosition ?: 0L
         if (trackId != null && trackId != TRACK_NOT_FOUND) {
-            val finalPosition = currentPlayer?.currentPosition ?: 0L
             Timber.d("onDestroy: Sending final progress update for trackId=$trackId, position=$finalPosition")
             progressUpdater.updateProgress(
                 trackId,
@@ -761,12 +797,15 @@ class MediaPlayerService :
             Timber.d("onDestroy: Skipping progress update - no valid track metadata available")
         }
 
-        // Clear playback state in controller
-        serviceScope.launch {
+        // Clear playback state in controller independently of serviceJob
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             playbackStateController.clear()
         }
 
-        progressUpdater.cancel()
+        currentlyPlaying.removeOnChapterChangeListener(this)
+        currentlyPlaying.removeOnChapterChangeListener(onMediaChangedCallback)
+        connectionRefreshCoordinator.onNetworkChangedListener = null
+
         serviceJob.cancel()
 
         plexConfig.connectionState.removeObserver(serverChangedListener)
@@ -776,7 +815,6 @@ class MediaPlayerService :
 
         mediaSession.run {
             isActive = false
-            release()
             val intent = Intent(Intent.ACTION_MEDIA_BUTTON)
             intent.setPackage(packageName)
             intent.component =
@@ -795,13 +833,14 @@ class MediaPlayerService :
                     PendingIntent.FLAG_IMMUTABLE,
                 ),
             )
+            setCallback(null)
+            release()
         }
-        mediaSession.setCallback(null)
         mediaController.unregisterCallback(onMediaChangedCallback)
         becomingNoisyReceiver.unregister()
-        serviceJob.cancel()
 
         exoPlayer.removeListener(playerEventListener)
+        exoPlayer.release()
 
         ServiceUtils.notifyServiceStopped(this)
         super.onDestroy()

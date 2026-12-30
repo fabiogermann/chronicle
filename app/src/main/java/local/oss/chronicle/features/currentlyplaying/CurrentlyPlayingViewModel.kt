@@ -15,6 +15,7 @@ import androidx.lifecycle.*
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import com.github.michaelbull.result.get
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
@@ -175,7 +176,7 @@ class CurrentlyPlayingViewModel(
         currentlyPlaying.chapter.combine(
             currentlyPlaying.track,
         ) { chapter: Chapter, track: MediaItemTrack ->
-            track.progress - chapter.startTimeOffset
+            (track.progress - chapter.startTimeOffset).coerceAtLeast(0L)
         }.asLiveData(viewModelScope.coroutineContext)
 
     val chapterProgressString =
@@ -190,7 +191,7 @@ class CurrentlyPlayingViewModel(
         currentlyPlaying.chapter.combine(
             currentlyPlaying.track,
         ) { chapter: Chapter, track: MediaItemTrack ->
-            track.progress - chapter.startTimeOffset
+            (track.progress - chapter.startTimeOffset).coerceAtLeast(0L)
         }.filter { !isSliding }.asLiveData(viewModelScope.coroutineContext)
 
     val trackProgressForSlider =
@@ -213,9 +214,11 @@ class CurrentlyPlayingViewModel(
         }
 
     private var _isSliding = false
+    private var stopSlidingJob: Job? = null
     val isSliding get() = _isSliding
 
     fun startSliding() {
+        stopSlidingJob?.cancel()
         _isSliding = true
     }
 
@@ -363,6 +366,22 @@ class CurrentlyPlayingViewModel(
         mediaServiceConnection.nowPlaying.observeForever(playbackObserver)
         plexConfig.isConnected.observeForever(networkObserver)
 
+        // Sync active book directly from CurrentlyPlaying so UI progress and controls recover
+        // even when playback started externally (e.g., car Bluetooth or Android Auto) before
+        // MediaServiceConnection connected.
+        viewModelScope.launch {
+            currentlyPlaying.book.collect { book ->
+                if (book != EMPTY_AUDIOBOOK && book.id != NO_AUDIOBOOK_FOUND_ID) {
+                    if (audiobookId.value != book.id) {
+                        audiobookId.postValue(book.id)
+                    }
+                    if (mediaServiceConnection.isConnected.value != true) {
+                        mediaServiceConnection.connect()
+                    }
+                }
+            }
+        }
+
         // Listen for changes in SharedPreferences that could effect playback
         prefsRepo.registerPrefsListener(prefsChangeListener)
     }
@@ -406,20 +425,28 @@ class CurrentlyPlayingViewModel(
     }
 
     fun play() {
-        if (mediaServiceConnection.isConnected.value == true) {
-            if (audiobook.value == null) {
-                Timber.e("Tried to play null audiobook!")
-                _showUserMessage.postEvent(
-                    "Audiobook is null. Try restarting the app and trying again",
-                )
-                return
-            }
+        val activeBook =
+            audiobook.value?.takeUnless { it == EMPTY_AUDIOBOOK }
+                ?: currentlyPlaying.book.value.takeUnless { it == EMPTY_AUDIOBOOK }
+        if (activeBook == null) {
+            Timber.e("Tried to play null audiobook!")
+            _showUserMessage.postEvent(
+                "Audiobook is null. Try restarting the app and trying again",
+            )
+            return
+        }
+        val playAction = {
             pausePlay(
-                bookId = audiobook.value!!.id.toString(),
+                bookId = activeBook.id,
                 trackId = ACTIVE_TRACK,
                 startTimeOffset = USE_SAVED_TRACK_PROGRESS,
                 forcePlay = false,
             )
+        }
+        if (mediaServiceConnection.isConnected.value != true) {
+            mediaServiceConnection.connect(playAction)
+        } else {
+            playAction()
         }
     }
 
@@ -440,10 +467,9 @@ class CurrentlyPlayingViewModel(
             mediaServiceConnection.playbackState.value?.let { playbackState ->
                 when {
                     forcePlay -> transportControls.playFromMediaId(bookId, extras)
-                    playbackState.state == STATE_PAUSED -> transportControls.play()
                     playbackState.isPlaying -> transportControls.pause()
-                    else -> {
-                    } // do nothing?
+                    playbackState.state == STATE_PAUSED -> transportControls.play()
+                    else -> transportControls.playFromMediaId(bookId, extras)
                 }
             }
         }
@@ -461,9 +487,19 @@ class CurrentlyPlayingViewModel(
         action: PlaybackStateCompat.CustomAction,
         forward: Boolean,
     ) {
+        val hasActivePlayback = currentlyPlaying.book.value != EMPTY_AUDIOBOOK
+        if (mediaServiceConnection.isConnected.value != true && hasActivePlayback) {
+            mediaServiceConnection.connect {
+                mediaServiceConnection.transportControls?.sendCustomAction(action, null)
+            }
+            return
+        }
         val transportControls = mediaServiceConnection.transportControls
         mediaServiceConnection.let { connection ->
-            if (connection.nowPlaying.value != NOTHING_PLAYING) {
+            if (
+                connection.nowPlaying.value != NOTHING_PLAYING ||
+                (connection.isConnected.value == true && hasActivePlayback)
+            ) {
                 // Service will be alive, so we can let it handle the action
                 Timber.i("Seeking!")
                 transportControls?.sendCustomAction(action, null)
@@ -545,9 +581,19 @@ class CurrentlyPlayingViewModel(
         action: PlaybackStateCompat.CustomAction,
         offset: Long,
     ) {
+        val hasActivePlayback = currentlyPlaying.book.value != EMPTY_AUDIOBOOK
+        if (mediaServiceConnection.isConnected.value != true && hasActivePlayback) {
+            mediaServiceConnection.connect {
+                mediaServiceConnection.transportControls?.sendCustomAction(action, null)
+            }
+            return
+        }
         val transportControls = mediaServiceConnection.transportControls
         mediaServiceConnection.let { connection ->
-            if (connection.nowPlaying.value != NOTHING_PLAYING) {
+            if (
+                connection.nowPlaying.value != NOTHING_PLAYING ||
+                (connection.isConnected.value == true && hasActivePlayback)
+            ) {
                 // Service will be alive, so we can let it handle the action
                 Timber.i("Seeking!")
                 transportControls?.sendCustomAction(action, null)
@@ -823,11 +869,17 @@ class CurrentlyPlayingViewModel(
         if (currentChapter.value == EMPTY_CHAPTER) {
             // Seeking by track length
             currentTrack.value?.let { curr ->
-                val extras =
-                    Bundle().apply {
-                        putString(KEY_SEEK_TO_TRACK_WITH_ID, curr.id)
-                    }
-                mediaServiceConnection.transportControls?.playFromMediaId(id, extras)
+                val targetPosition = (percentProgress * curr.duration).toLong().coerceAtLeast(0L)
+                if (mediaServiceConnection.nowPlaying.value != NOTHING_PLAYING) {
+                    mediaServiceConnection.transportControls?.seekTo(targetPosition)
+                } else {
+                    val extras =
+                        Bundle().apply {
+                            putString(KEY_SEEK_TO_TRACK_WITH_ID, curr.id)
+                            putLong(KEY_START_TIME_TRACK_OFFSET, targetPosition)
+                        }
+                    mediaServiceConnection.transportControls?.playFromMediaId(id, extras)
+                }
             }
         } else {
             // Seeking by chapter length
@@ -838,10 +890,12 @@ class CurrentlyPlayingViewModel(
                 mediaServiceConnection.transportControls?.seekTo(chapterRelativePosition)
             }
         }
-        viewModelScope.launch {
-            kotlinx.coroutines.delay(1500L)
-            _isSliding = false
-        }
+        stopSlidingJob?.cancel()
+        stopSlidingJob =
+            viewModelScope.launch {
+                kotlinx.coroutines.delay(1500L)
+                _isSliding = false
+            }
     }
 
     companion object {

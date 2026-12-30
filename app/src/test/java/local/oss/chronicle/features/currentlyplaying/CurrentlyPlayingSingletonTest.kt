@@ -349,4 +349,44 @@ class CurrentlyPlayingSingletonTest {
         assertThat(currentlyPlaying.track.value, `is`(EMPTY_TRACK))
         assertThat(currentlyPlaying.chapter.value, `is`(EMPTY_CHAPTER))
     }
+
+    @Test
+    fun `multiple chapter change listeners are all notified and can be removed independently`() =
+        runTest {
+            var firstCount = 0
+            var secondCount = 0
+            val firstListener =
+                object : OnChapterChangeListener {
+                    override fun onChapterChange(chapter: Chapter) {
+                        firstCount++
+                    }
+                }
+            val secondListener =
+                object : OnChapterChangeListener {
+                    override fun onChapterChange(chapter: Chapter) {
+                        secondCount++
+                    }
+                }
+
+            currentlyPlaying.addOnChapterChangeListener(firstListener)
+            currentlyPlaying.addOnChapterChangeListener(secondListener)
+
+            playbackStateController.loadAudiobook(
+                audiobook = testBook,
+                tracks = testTracks,
+                chapters = testBook.chapters,
+                startTrackIndex = 0,
+                startPositionMs = 0L,
+            )
+            advanceUntilIdle()
+            assertThat(firstCount, `is`(1))
+            assertThat(secondCount, `is`(1))
+
+            currentlyPlaying.removeOnChapterChangeListener(firstListener)
+
+            playbackStateController.updatePosition(0, 3_500_000L)
+            advanceUntilIdle()
+            assertThat(firstCount, `is`(1))
+            assertThat(secondCount, `is`(2))
+        }
 }

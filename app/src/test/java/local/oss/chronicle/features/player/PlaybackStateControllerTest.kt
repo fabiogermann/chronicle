@@ -728,4 +728,34 @@ class PlaybackStateControllerTest {
 
             // This ensures MediaSession metadata uses current state, not stale async values
         }
+
+    @Test
+    fun `chapter change listener fires when switching tracks that both start at 0L`() =
+        runTest {
+            val changeCount = AtomicInteger(0)
+            var lastNewChapter: Chapter? = null
+            controller.addChapterChangeListener(
+                object : OnChapterChangeListener {
+                    override fun onChapterChanged(
+                        previousChapter: Chapter?,
+                        newChapter: Chapter?,
+                        chapterIndex: Int,
+                    ) {
+                        changeCount.incrementAndGet()
+                        lastNewChapter = newChapter
+                    }
+                },
+            )
+
+            controller.loadAudiobook(testAudiobook, testTracks, testChapters, 0, 10_000L)
+            advanceUntilIdle()
+            val countAfterLoad = changeCount.get()
+
+            // Track 1 (index 0) and Track 2 (index 1) both have startTimeOffset = 0L
+            controller.updatePosition(1, 5_000L)
+            advanceUntilIdle()
+
+            assertEquals(countAfterLoad + 1, changeCount.get())
+            assertEquals("plex:2", lastNewChapter?.trackId)
+        }
 }

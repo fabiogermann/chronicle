@@ -194,6 +194,10 @@ class MainActivityViewModel(
                         _currentlyPlayingLayoutState.postValue(COLLAPSED)
                     }
                 }
+                if (mediaServiceConnection.isConnected.value != true) {
+                    Timber.i("Mini player: Connecting MediaServiceConnection for active book ${book.id}")
+                    mediaServiceConnection.connect()
+                }
             } else if (book == EMPTY_AUDIOBOOK) {
                 Timber.i("Mini player: Book cleared in CurrentlyPlayingSingleton")
                 audiobookId.postValue(NO_AUDIOBOOK_FOUND_ID)

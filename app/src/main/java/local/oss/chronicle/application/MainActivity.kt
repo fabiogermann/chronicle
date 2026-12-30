@@ -38,6 +38,7 @@ import local.oss.chronicle.data.sources.plex.PlexConfig
 import local.oss.chronicle.data.sources.plex.PlexPrefsRepo
 import local.oss.chronicle.databinding.ActivityMainBinding
 import local.oss.chronicle.features.currentlyplaying.CurrentlyPlayingFragment
+import local.oss.chronicle.features.player.MediaPlayerService
 import local.oss.chronicle.features.player.MediaPlayerService.Companion.ACTION_PLAYBACK_ERROR
 import local.oss.chronicle.features.player.MediaPlayerService.Companion.EXTRA_IS_RECOVERING
 import local.oss.chronicle.features.player.MediaPlayerService.Companion.PLAYBACK_ERROR_MESSAGE
@@ -49,6 +50,7 @@ import local.oss.chronicle.injection.components.DaggerActivityComponent
 import local.oss.chronicle.injection.modules.ActivityModule
 import local.oss.chronicle.injection.scopes.ActivityScope
 import local.oss.chronicle.navigation.Navigator
+import local.oss.chronicle.util.ServiceUtils
 import local.oss.chronicle.util.observeEvent
 import timber.log.Timber
 import javax.inject.Inject
@@ -253,6 +255,13 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         Timber.i("MainActivity onStart()")
         localBroadcastManager.registerReceiver(onPlaybackError, IntentFilter(ACTION_PLAYBACK_ERROR))
+        if (
+            mediaServiceConnection.isConnected.value != true &&
+            ServiceUtils.isServiceRunning(applicationContext, MediaPlayerService::class.java)
+        ) {
+            Timber.i("MainActivity onStart: reconnecting to active MediaPlayerService")
+            mediaServiceConnection.connect()
+        }
     }
 
     override fun onStop() {
